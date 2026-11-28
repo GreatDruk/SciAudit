@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -21,6 +21,11 @@ SCHEMA_FILES = {
     "prediction": "prediction",
     "annotation": "student_annotation",
     "review": "review",
+}
+EVIDENCE_FIELDS = {
+    "prediction": "predicted_eids",
+    "annotation": "supporting_eids",
+    "review": "suggested_eids",
 }
 
 
@@ -161,3 +166,27 @@ def validate_instance_ids(records: Iterable[Record]) -> None:
         "instance_id",
         ((record.data["instance_id"], record.location) for record in records),
     )
+
+
+def validate_references(
+    kind: str,
+    records: Collection[Record],
+    bids_by_instance: Mapping[str, Collection[str]],
+) -> None:
+    """Check IDs and evidence for schema-valid predictions, annotations or reviews."""
+    validate_instance_ids(records)
+    field = EVIDENCE_FIELDS[kind]
+    for record in records:
+        instance_id = record.data["instance_id"]
+        if instance_id not in bids_by_instance:
+            raise DataValidationError(
+                f"{record.location}: unknown instance_id {instance_id!r} in inputs"
+            )
+        cited = record.data.get(field, [])
+        allowed = bids_by_instance[instance_id]
+        unknown = [bid for bid in cited if bid not in allowed]
+        if unknown:
+            raise DataValidationError(
+                f"{record.location}: {field} contains unknown bid(s) for "
+                f"{instance_id!r}: {', '.join(unknown)}"
+            )
