@@ -1,0 +1,980 @@
+{
+  "paper_id": "particle_transformer",
+  "title": "Particle Transformer for Jet Tagging",
+  "blocks": [
+    {
+      "bid": "b001",
+      "kind": "text",
+      "section": "Abstract",
+      "page": 1,
+      "text": "Jet tagging is a critical yet challenging classification task in particle physics. While deep learning has transformed jet tagging and significantly improved performance, the lack of a large-scale public dataset impedes further enhancement. In this work, we present JetClass, a new comprehensive dataset for jet tagging. The JetClass dataset consists of 100 M jets, about two orders of magnitude larger than existing public datasets. A total of 10 types of jets are simulated, including several types unexplored for tagging so far. Based on the large dataset, we propose a new Transformer-based architecture for jet tagging, called Particle Transformer (ParT). By incorporating pairwise particle interactions in the attention mechanism, ParT achieves higher tagging performance than a plain Transformer and surpasses the previous state-of-the-art, ParticleNet, by a large margin. The pre-trained ParT models, once fine-tuned, also substantially enhance the performance on two widely adopted jet tagging benchmarks. The dataset, code and models are publicly available at https://github.com/jet-universe/particle_transformer."
+    },
+    {
+      "bid": "b002",
+      "kind": "heading",
+      "section": "1 Introduction",
+      "page": 1,
+      "text": "Introduction"
+    },
+    {
+      "bid": "b003",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 1,
+      "text": "Machine learning has revolutionized how large-scale data samples are analyzed in particle physics and greatly increased the discovery potential for new fundamental laws of nature (Radovic et al., 2018). Specifically, deep learning has transformed how jet tagging, a critical classification task at high-energy particle colliders such as the CERN LHC, is performed, leading to a drastic improvement in its performance (Kogler et al., 2019; Larkoski et al., 2020)."
+    },
+    {
+      "bid": "b004",
+      "kind": "caption",
+      "section": "1 Introduction",
+      "page": 1,
+      "label": "Figure 1",
+      "text": "Figure 1: Illustration of jet tagging at the CERN LHC. High-energy proton-proton collisions at the LHC can produce new unstable particles that decay and yield a collimated spray of outgoing particles. These outgoing particles are measured by complex particle detector systems, and jets can be built (“reconstructed”) from these measured particles. The goal of jet tagging is to classify the jets and identify those arising from particles of high interest, e.g., the Higgs boson, the $W$ or $Z$ boson, or the top quark."
+    },
+    {
+      "bid": "b005",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 1,
+      "text": "At the CERN LHC, two beams of protons are accelerated to nearly the speed of light and made to collide at a frequency of 40 million times per second (40 MHz). Such high-energy collisions can create new unstable particles, which then decay and produce sprays of outgoing particles. Complex detector systems, such as the general-purpose ATLAS (ATLAS Collaboration, 2008) and CMS (CMS Collaboration, 2008) detectors with $\\mathcal{O}$(100 M) individual sensors of various types, are used to measure the positions, trajectories, energies, and momenta of the outgoing particles. From these measurements, an event is reconstructed for each collision. The primary goal in the analysis of the collision data is to identify events involving novel physics processes, an example of which is the discovery of the Higgs boson (ATLAS Collaboration, 2012; CMS Collaboration, 2012)."
+    },
+    {
+      "bid": "b006",
+      "kind": "caption",
+      "section": "1 Introduction",
+      "page": 2,
+      "label": "Figure 2",
+      "text": "Figure 2: Examples of the 10 types of jets in the JetClass dataset, viewed as particle clouds. Each particle is displayed as a marker, with its coordinates corresponding to the flying direction of the particle, and its size proportional to the energy. The circles, triangles (upward- or downward-directed), and pentagons represent the particle types, which are hadrons, leptons (electrons or muons), and photons, respectively. The solid (hollow) markers stand for electrically charged (neutral) particles. The marker color reflects the displacement of the particle trajectory from the interaction point of the proton-proton collision, where a larger displacement results in more blue."
+    },
+    {
+      "bid": "b007",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 1,
+      "text": "A crucial step in the data analysis process is jet tagging. A jet refers to a collimated spray of outgoing particles. Jet tagging is the process of identifying the type of particle that initiates a jet. It is essentially a classification task that aims to distinguish jets arising from particles of interest, such as the Higgs boson or the top quark, from other less interesting types of jets. Jet tagging is a challenging task because the particle initiating a jet can radiate, and the radiated particles further produce more particles, leading to a cascade of $\\mathcal{O}(10)$ to $\\mathcal{O}(100)$ particles at the end. The radiation also smears the characteristics of the initial particle and makes the identification very difficult."
+    },
+    {
+      "bid": "b008",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 2,
+      "text": "Traditional approaches for jet tagging rely on hand-crafted features motivated by the principles of quantum chromodynamics (QCD), the theory governing the evolution of particles inside a jet. The rise of deep learning has led to a plethora of new approaches (Larkoski et al., 2020). The prevailing ones represent a jet as a particle cloud, i.e., an unordered and variable-sized set of the outgoing particles, as illustrated in Figure 1. Based on the particle cloud representation, ParticleNet (Qu & Gouskos, 2020) adapts the Dynamic Graph CNN architecture (Wang et al., 2019) and achieves substantial performance improvement on two representative jet tagging benchmarks. Since then, several new models (e.g., Mikuni & Canelli (2020); Mikuni & Canelli (2021); Shimmin (2021)) have been proposed, but no significant performance improvement has been reported so far. We deem the lack of a sufficiently large public dataset an impeding factor."
+    },
+    {
+      "bid": "b009",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 2,
+      "text": "In this work, we advocate for JetClass, a new large and comprehensive dataset to advance deep learning for jet tagging. The JetClass dataset (Qu et al., 2022) consists of 100 M jets for training, about two orders of magnitude larger than existing public datasets. It also includes more types of jets, several of which have not been explored for tagging yet but are promising for future applications at the LHC."
+    },
+    {
+      "bid": "b010",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 2,
+      "text": "Based on this dataset, we propose Particle Transformer (ParT), a new Transformer-based architecture for jet tagging. We demonstrate that Transformer architectures, together with a large dataset, can reach powerful performance on jet tagging. We introduce a small modification to the attention mechanism by incorporating a new term characterizing pairwise particle interactions. The resulting ParT achieves significantly higher performance than a plain Transformer and surpasses the previous state-of-the-art, ParticleNet, by a large margin. We also apply the pre-trained ParT models to two widely adopted jet tagging benchmarks with fine-tuning and observe a substantial gain on these tasks."
+    },
+    {
+      "bid": "b011",
+      "kind": "heading",
+      "section": "2 The JetClass Dataset",
+      "page": 2,
+      "text": "The JetClass Dataset"
+    },
+    {
+      "bid": "b012",
+      "kind": "text",
+      "section": "2 The JetClass Dataset",
+      "page": 2,
+      "text": "We provide an overview of the new JetClass dataset in this section. The dataset includes a total of 10 types of jets. Representative jets of each type are visualized as particle clouds in Figure 2. The jets in this dataset generally fall into two categories. The background jets are initiated by light quarks or gluons (q/g) and are ubiquitously produced at the LHC. The signal jets are those arising either from the top quarks ($t$), or from the $W$, $Z$ or Higgs ($H$) bosons. For top quarks and Higgs bosons, we further consider their different decay modes as separate types, because the resulting jets have rather distinct characteristics and are often tagged individually. The use of jet tagging typically involves selecting one (or a few) specific type of signal jets with high confidence, and rejecting background jets as much as possible, since the background jets usually appear orders of magnitude more frequently than the targeted signal jets. Note that for several types of signal jets in this dataset, such as H→4 q, H→ℓνq q', and t→b ℓν, no dedicated methods have been developed so far to tag them. However, as we will demonstrate in Section 5.1, these types of jets can also be cleanly tagged with deep learning approaches, opening up new possible territories for jet tagging at the LHC."
+    },
+    {
+      "bid": "b013",
+      "kind": "text",
+      "section": "2 The JetClass Dataset",
+      "page": 3,
+      "text": "Simulation setup. Jets in this dataset are simulated with standard Monte Carlo event generators used by LHC experiments. The production and decay of the top quarks and the $W$, $Z$ and Higgs bosons are generated with MadGraph5_amc@nlo (Alwall et al., 2014). We use pythia (Sjöstrand et al., 2015) to evolve the produced particles, i.e., performing parton showering and hadronization, and produce the final outgoing particles (Footnote: We include multiple parton interactions but omit pileup interactions in the simulation.). To be close to realistic jets reconstructed at the ATLAS or CMS experiment, detector effects are simulated with Delphes (de Favereau et al., 2014) using the CMS detector configuration provided in Delphes. In addition, the impact parameters of electrically charged particles are smeared to match the resolution of the CMS tracking detector (CMS Collaboration, 2014). Jets are clustered from Delphes E-Flow objects with the anti-$k_{\\text{T}}$ algorithm (Cacciari et al., 2008; Cacciari et al., 2012) using a distance parameter $R=0.8$. Only jets with transverse momentum in 500–1000 GeV and pseudorapidity $|\\eta|<2$ are considered. For signal jets, only the “high-quality” ones that fully contain the decay products of initial particles are included (Footnote: We require all the quarks ($q$) and charged leptons (electrons or muons, denoted $\\ell$) from the decay of the top quark or the $W$, $Z$ or Higgs boson satisfy $\\Delta R(\\text{jet}, q/\\ell)<0.8$, where $\\Delta R(a, b)\\equiv\\sqrt{(\\eta_{a} - \\eta_{b})^2 + (\\phi_{a} - \\phi_{b})^2}$, in which $\\eta$ ($\\phi$) is the pseudorapidity (azimuthal angle) of the momentum of the jet or the particle.)."
+    },
+    {
+      "bid": "b014",
+      "kind": "text",
+      "section": "2 The JetClass Dataset",
+      "page": 3,
+      "text": "Input features. The dataset provides all constituent particles of each jet as inputs for jet tagging. Note that the number of particles varies from jet to jet, typically between 10 and 100, with an average of 30–50 depending on the jet type. For each particle of a jet, three categories of features are provided:"
+    },
+    {
+      "bid": "b015",
+      "kind": "text",
+      "section": "2 The JetClass Dataset",
+      "page": 3,
+      "text": "• Kinematics. This includes the energy and momentum, described by the 4-vector $(E, p_{x}, p_{y}, p_{z})$ in units of GeV, which are the most fundamental quantities measured by a particle detector. All other kinematic variables can be computed from the 4-vectors."
+    },
+    {
+      "bid": "b016",
+      "kind": "text",
+      "section": "2 The JetClass Dataset",
+      "page": 3,
+      "text": "• Particle identification. This includes the electric charge, with values of $\\pm1$ (positively/negatively charged particles) and 0 (neural particles), and the particle identity determined by the detector systems. For the latter, a 5-class one-hot encoding is used to be consistent with current LHC experiments: charged hadron ($\\pm211,\\pm321,\\pm2212$), neutral hadron (0), electron ($\\pm11$), muon ($\\pm13$), and photon (22). The particle identification information is especially important for tagging jets involving a charged lepton, e.g., H→ℓνq q' and t→b ℓν, as leptons can be almost unambiguously identified at the LHC."
+    },
+    {
+      "bid": "b017",
+      "kind": "text",
+      "section": "2 The JetClass Dataset",
+      "page": 3,
+      "text": "• Trajectory displacement. This includes the measured values and errors of the transverse and longitudinal impact parameters of the particle trajectories in units of mm, in total 4 variables. These measurements are only available for electrically charged particles, and a value of 0 is used for neutral particles. The trajectory displacement information is critical for tagging jets involving a bottom ($b$) or charm ($c$) quark (CMS Collaboration, 2020b), such as H→b b̅, H→c c̅, t→b q q', etc., but is missing from most of the existing datasets."
+    },
+    {
+      "bid": "b018",
+      "kind": "text",
+      "section": "2 The JetClass Dataset",
+      "page": 3,
+      "text": "Training, validation and test sets. The training set consists of 100 M jets in total, equally distributed in the 10 classes. An additional set of 500 k jets per class (in total 5 M) is intended for model validation. For the evaluation of performance, a separate test set with 2 M jets in each class (in total 20 M) is provided."
+    },
+    {
+      "bid": "b019",
+      "kind": "text",
+      "section": "2 The JetClass Dataset",
+      "page": 3,
+      "text": "Evaluation metrics. To thoroughly evaluate the performance of deep learning models on this dataset, we advocate for a series of metrics. Since jet tagging on this dataset is naturally framed as a multi-class classification task, two common metrics, i.e., the accuracy and the area under the ROC curve (AUC) (Footnote: The AUC can be calculated using roc_auc_score in scikit-learn with average='macro' and multi_class='ovo'.) are adopted to quantify the overall performance. In addition, we propose the background rejection (i.e., the inverse of the false positive rate) at a certain signal efficiency (i.e., the true positive rate, TPR) of $X$%, i.e.,"
+    },
+    {
+      "bid": "b020",
+      "kind": "other",
+      "section": "2 The JetClass Dataset",
+      "page": 3,
+      "label": "Equation 1",
+      "text": "\\begin{equation}\n    \\ensuremath{\\text{Rej}_{X\\%}}\\equiv 1/\\text{FPR} \\text{ at TPR}=X\\%,    \n\\end{equation}"
+    },
+    {
+      "bid": "b021",
+      "kind": "text",
+      "section": "2 The JetClass Dataset",
+      "page": 3,
+      "text": "for each type of signal jets. By default, the q/g jets are considered as the background, as is the case in most LHC data analyses, and each of the other 9 types of jets can be considered as the signal. The signal efficiency (TPR) for each signal type is chosen to be representative of actual usages at the LHC experiments and is typically 50%. It is increased to 99% (99.5%) for H→ℓνq q' (t→b ℓν), as these types of jets have more distinct characteristics and can be more easily separated from q/g jets. Since the definition of the Rej_X metric involves only two classes, i.e., the signal class under consideration ($S$) and the background class ($B$), the TPR and FPR are evaluated using a two-class score,"
+    },
+    {
+      "bid": "b022",
+      "kind": "other",
+      "section": "2 The JetClass Dataset",
+      "page": 3,
+      "label": "Equation 2",
+      "text": "\\begin{equation}\n    \\text{score}_{S \\text{vs} B} \\equiv \\frac{\\text{score}(S)}{\\text{score}(S)+\\text{score}(B)},    \n\\end{equation}"
+    },
+    {
+      "bid": "b023",
+      "kind": "text",
+      "section": "2 The JetClass Dataset",
+      "page": 3,
+      "text": "where $\\text{score}(S)$ and $\\text{score}(B)$ are the softmax outputs for class $S$ and $B$, respectively, to achieve optimal performance for $S$ vs $B$ separation. This is aligned with the convention adopted by the CMS experiment (CMS Collaboration, 2020b). Note that the background rejection metric, although rarely used in vision or language tasks, is actually a standard metric for jet tagging because it is directly related to the discovery potential at the LHC experiments. A factor of two increase in background rejection can lead to about 40% increase in the discovery potential, which would otherwise require a dataset of twice the size, or in other words, doubling the running time of the LHC."
+    },
+    {
+      "bid": "b024",
+      "kind": "heading",
+      "section": "3 Related Work",
+      "page": 4,
+      "text": "Related Work"
+    },
+    {
+      "bid": "b025",
+      "kind": "text",
+      "section": "3 Related Work",
+      "page": 4,
+      "text": "Jet tagging with deep learning. Deep learning approaches have been proposed extensively to improve jet tagging. Previous models handle jets with different representations, e.g., images (de Oliveira et al., 2016), sequences (Guest et al., 2016), trees (Louppe et al., 2019), graphs (Henrion et al., 2017), with corresponding deep learning architectures such as 2D CNNs, recurrent or recursive networks, and graph neural networks. More recently, the particle cloud representation (Komiske et al., 2019b; Qu & Gouskos, 2020), analogous to point clouds, which treats a jet as a permutation-invariant set of particles as visualized in Figure 2, has been proposed. The Deep Sets (Zaheer et al., 2017) and Dynamic Graph CNN (Wang et al., 2019) architectures are adapted for jet tagging, resulting in the Energy Flow Network (Komiske et al., 2019b) and the state-of-the-art, ParticleNet (Qu & Gouskos, 2020), respectively. Since then, particle clouds have become the prevailing representation of jets and more architectures based on GAPNet (Chen et al., 2021; Mikuni & Canelli, 2020), the Point Cloud Transformer (Guo et al., 2021; Mikuni & Canelli, 2021) have been studied, but no significant performance improvement over ParticleNet has been reported. Lately, researches have been focused more on incorporating inductive biases from physics principles in the architecture design, such as the usage of the Lund jet plane (Dreyer et al., 2018; Dreyer & Qu, 2021; Dreyer et al., 2021; Dreyer et al., 2022), the Lorentz group symmetry (Bogatskiy et al., 2020; Gong et al., 2022), and the rotational symmetry (Shimmin, 2021; Dillon et al., 2021)."
+    },
+    {
+      "bid": "b026",
+      "kind": "text",
+      "section": "3 Related Work",
+      "page": 4,
+      "text": "Deep-learning-based jet tagging algorithms have been widely adopted in real-world data analysis at the LHC. For example, the CMS Collaboration develops the DeepAK8 (CMS Collaboration, 2020b) algorithm to tag jets arising from the top quark or the Higgs, $W$, or $Z$ boson, using a 1D CNN following the ResNet (He et al., 2016) architecture, and a significant increase in the discovery potential for new heavy particles has been achieved (CMS Collaboration, 2021; CMS Collaboration, 2022a). Moreover, using ParticleNet, CMS achieves the first observation of $Z$ boson decay to a pair of charm quarks at a hadron collider and obtains the most stringent constraint on H→c c̅ decay (CMS Collaboration, 2022c). ParticleNet is also used by CMS to probe the quartic interaction between the Higgs and vector bosons, indirectly confirming its existence for the first time (CMS Collaboration, 2022b). Clearly, advances in jet tagging play a vital role in accelerating our understanding of elementary particles, the fundamental building blocks of nature."
+    },
+    {
+      "bid": "b027",
+      "kind": "text",
+      "section": "3 Related Work",
+      "page": 4,
+      "text": "Jet tagging datasets. A number of datasets have been published so far to study jet tagging:"
+    },
+    {
+      "bid": "b028",
+      "kind": "text",
+      "section": "3 Related Work",
+      "page": 4,
+      "text": "• Top quark tagging dataset (Kasieczka et al., 2019) proposed in Butter et al. (2019), consisting of 2 M jets in 2 types (t→b q q' and q/g) and providing only the kinematic information."
+    },
+    {
+      "bid": "b029",
+      "kind": "text",
+      "section": "3 Related Work",
+      "page": 4,
+      "text": "• Quark-gluon tagging dataset (Komiske et al., 2019a) proposed in Komiske et al. (2019b), consisting of 2 M jets in 2 types (quark and gluon), and providing both the kinematic and particle identification information."
+    },
+    {
+      "bid": "b030",
+      "kind": "text",
+      "section": "3 Related Work",
+      "page": 4,
+      "text": "• Higgs boson tagging dataset (Duarte, 2019; Chen et al., 2022), containing 3.9 M H→b b̅ jets and 1.9 M q/g jets, with all three categories of information."
+    },
+    {
+      "bid": "b031",
+      "kind": "text",
+      "section": "3 Related Work",
+      "page": 4,
+      "text": "• JetNet dataset (Kansal et al., 2021b) proposed in Kansal et al. (2021a), containing ${\\approx}500\\,\\mathrm{k}$ jets in 3 types: gluon, light quark, and top quark, and providing only the kinematic information."
+    },
+    {
+      "bid": "b032",
+      "kind": "text",
+      "section": "3 Related Work",
+      "page": 4,
+      "text": "• A multiclass dataset (Pierini et al., 2020) proposed in Moreno et al. (2020), with 880 k jets in 5 classes: light quark, gluon, $W$ boson, $Z$ boson and top quark and providing only the kinematic information."
+    },
+    {
+      "bid": "b033",
+      "kind": "text",
+      "section": "3 Related Work",
+      "page": 4,
+      "text": "Compared with existing datasets, the JetClass dataset is not only substantially larger in size, but also more inclusive in terms of the types of jets contained."
+    },
+    {
+      "bid": "b034",
+      "kind": "text",
+      "section": "3 Related Work",
+      "page": 4,
+      "text": "Transformers. Recent years have witnessed the enormous success of Transformer models. Starting from natural language processing and then spreading to computer vision, the original Transformer (Vaswani et al., 2017), as well as its variants, e.g., BERT (Devlin et al., 2019), ViT (Dosovitskiy et al., 2021) and Swin-Transformer (Liu et al., 2021), have refreshed the performance records in various tasks, demonstrating the power of Transformer as a universal architecture. Transformers, and the attention mechanism at its core, have proved to be powerful for fundamental scientific problems as well. For example, AlphaFold2 (Jumper et al., 2021), which reaches the state-of-the-art performance in protein structure prediction, employs the attention mechanism. In particular, adding a pair bias, derived from pairwise features, to the self attention helps improve the model explainability."
+    },
+    {
+      "bid": "b035",
+      "kind": "heading",
+      "section": "4 Model Architecture",
+      "page": 4,
+      "text": "Model Architecture"
+    },
+    {
+      "bid": "b036",
+      "kind": "caption",
+      "section": "4 Model Architecture",
+      "page": 5,
+      "label": "Figure 3",
+      "text": "Figure 3: The architecture of (a) Particle Transformer (b) Particle Attention Block (c) Class Attention Block."
+    },
+    {
+      "bid": "b037",
+      "kind": "text",
+      "section": "4 Model Architecture",
+      "page": 4,
+      "text": "Together with the JetClass dataset, we propose the Particle Transformer (ParT) as a new baseline for jet tagging. An overview of the ParT architecture is presented in Figure 3(a). For a jet with $N$ particles, ParT makes use of two sets of inputs: the particle input includes a list of $C$ features for every particle and forms an array of a shape $(N, C)$; the interaction (Footnote: The term interaction here refers to any feature involving a pair of particles, which may or may not be related to the physical forces between them.) input is a matrix of $C'$ features for every pair of particles, in a shape $(N, N, C')$. The particle and interaction inputs are each followed by an MLP to project them to a $d$- and $d'$-dimensional embedding, $\\mathbf{x}^{0}\\in\\mathbb{R}^{N \\times d}$ and $\\mathbf{U}\\in\\mathbb{R}^{N \\times N \\times d'}$, respectively. Unlike Transformers for NLP and vision, we do not add any ad-hoc positional encodings, as the particles in a jet are permutation invariant. The spatial information (i.e., the flying direction of each particle) is directly included in the particle inputs. We feed the particle embedding $\\mathbf{x}^{0}$ into a stack of $L$ particle attention blocks to produce new embeddings, $\\mathbf{x}^{1},..., \\mathbf{x}^{L}$ via multi-head self attention. The interaction matrix $\\mathbf{U}$ is used to augment the scaled dot-product attention by adding it as a bias to the pre-softmax attention weights. The same $\\mathbf{U}$ is used for all the particle attention blocks. After that, the last particle embedding $\\mathbf{x}^{L}$ is fed into two class attention blocks, and a global class token $x_{\\text{class}}$ is used to extract information for jet classification via attention to all the particles, following the CaiT approach (Touvron et al., 2021). The class token is passed to a single-layer MLP, followed by softmax, to produce the final classification scores."
+    },
+    {
+      "bid": "b038",
+      "kind": "text",
+      "section": "4 Model Architecture",
+      "page": 5,
+      "text": "Remark. ParT can also be viewed as a graph neural network on a fully-connected graph, in which each node corresponds to a particle, and the interactions are the edge features."
+    },
+    {
+      "bid": "b039",
+      "kind": "text",
+      "section": "4 Model Architecture",
+      "page": 5,
+      "text": "Particle interaction features. While the ParT architecture is designed to be able to process any kinds of pairwise interaction features, for this paper we only consider a specific scenario in which the interaction features are derived from the energy-momentum 4-vector, $p=(E, p_x, p_y, p_z)$, of each particle. This is the most general case for jet tagging, as the particle 4-vectors are available in every jet tagging task. Specifically, for a pair of particles $a$, $b$ with 4-vectors $p_{a}$, $p_{b}$, we calculate the following 4 features:"
+    },
+    {
+      "bid": "b040",
+      "kind": "other",
+      "section": "4 Model Architecture",
+      "page": 5,
+      "label": "Equation 3",
+      "text": "\\begin{align}\n\\begin{split}\n    \\Delta &= \\sqrt{(y_a - y_b)^2 + (\\phi_a - \\phi_b)^2}, \\\\\n    k_{\\text{T}} &= \\min(p_{\\text{T},a}, p_{\\text{T},b}) \\Delta, \\\\\n    z &= \\min(p_{\\text{T},a}, p_{\\text{T},b}) / (p_{\\text{T},a} + p_{\\text{T},b}), \\\\\n    m^2 &= (E_a+E_b)^2 - \\|\\mathbf{p}_{a}+\\mathbf{p}_{b}\\|^2,\n\n\\end{split}\n\\end{align}"
+    },
+    {
+      "bid": "b041",
+      "kind": "text",
+      "section": "4 Model Architecture",
+      "page": 5,
+      "text": "where $y_i$ is the rapidity, $\\phi_i$ is the azimuthal angle, $p_{\\text{T},i} = (p_{x, i}^2+p_{y, i}^2)^{1/2}$ is the transverse momentum, and $\\mathbf{p}_i=(p_{x,i}, p_{y,i}, p_{z,i})$ is the momentum 3-vector and $\\|\\cdot\\|$ is the norm, for $i=a$, $b$. Since these variables typically have a long-tail distribution, we take the logarithm and use $(\\ln \\Delta, \\ln k_{\\text{T}}, \\ln z, \\ln m^2)$ as the interaction features for each particle pair. The choice of this set of features is motivated by Dreyer & Qu (2021)."
+    },
+    {
+      "bid": "b042",
+      "kind": "text",
+      "section": "4 Model Architecture",
+      "page": 5,
+      "text": "Particle attention block. A key component of ParT is the particle attention block. As illustrated in Figure 3(b), the particle attention block consists of two stages. The first stage includes a multi-head attention (MHA) module with a LayerNorm (LN) layer both before and afterwards. The second stage is a 2-layer MLP, with an LN before each linear layer and GELU nonlinearity in between. Residual connections are added after each stage. The overall block structure is based on NormFormer (Shleifer et al., 2021), however, we replace the standard MHA with P-MHA, an augmented version that can also exploit the pairwise particle interactions directly. The P-MHA is computed as"
+    },
+    {
+      "bid": "b043",
+      "kind": "other",
+      "section": "4 Model Architecture",
+      "page": 6,
+      "label": "Equation 4",
+      "text": "\\begin{equation}\n    \\text{P-MHA}(Q, K, V) = \\text{SoftMax}(QK^T / \\sqrt{d_k} + \\mathbf{U}) V,\n\\end{equation}"
+    },
+    {
+      "bid": "b044",
+      "kind": "text",
+      "section": "4 Model Architecture",
+      "page": 6,
+      "text": "where $Q$, $K$ and $V$ are linear projections of the particle embedding $\\mathbf{x}^{l}$. Essentially, we add the interaction matrix $\\mathbf{U}$ to the pre-softmax attention weights. This allows P-MHA to incorporate particle interaction features designed from physics principles and modify the dot-product attention weights, thus increasing the expressiveness of the attention mechanism."
+    },
+    {
+      "bid": "b045",
+      "kind": "text",
+      "section": "4 Model Architecture",
+      "page": 6,
+      "text": "Class attention block. As illustrated in Figure 3(c), the class attention block has a similar structure as the particle attention block. However, unlike in the particle attention block where we compute the self attention between particles, here we compute the attention between a global class token $x_{\\text{class}}$ and all the particles using the standard MHA. Specifically, the inputs to the MHA are"
+    },
+    {
+      "bid": "b046",
+      "kind": "other",
+      "section": "4 Model Architecture",
+      "page": 6,
+      "label": "Equation 5",
+      "text": "\\begin{align}\n\\begin{split}\n    Q &= W_{q} x_{\\text{class}} + b_{q}, \\\\\n    K &= W_{k} \\textbf{z} + b_{k}, \\\\\n    V &= W_{v} \\textbf{z} + b_{v},\n\\end{split}    \n\\end{align}"
+    },
+    {
+      "bid": "b047",
+      "kind": "text",
+      "section": "4 Model Architecture",
+      "page": 6,
+      "text": "where ${z}=[x_{\\text{class}}, \\mathbf{x}^L]$ is the concatenation of the class token and the particle embedding after the last particle attention block, $\\mathbf{x}^L$."
+    },
+    {
+      "bid": "b048",
+      "kind": "text",
+      "section": "4 Model Architecture",
+      "page": 6,
+      "text": "Implementation. We implement the ParT model in PyTorch (Paszke et al., 2019). Specifically, the P-MHA is implemented using the PyTorch's MultiheadAttention by providing the interaction matrix $\\mathbf{U}$ as the attn_mask input. The baseline ParT model has a total of $L=8$ particle attention blocks and 2 class attention blocks. It uses a particle embedding of a dimension $d=128$, encoded from the input particle features using a 3-layer MLP with (128, 512, 128) nodes each layer with GELU nonlinearity, and LN is used in between for normalization. The interaction input features are encoded using a 4-layer pointwise 1D convolution with (64, 64, 64, 8) channels with GELU nonlinearity and batch normalization in between to yield a $d'=8$ dimensional interaction matrix. The P-MHA (MHA) in the particle (class) attention blocks all have $d'=8$ heads, with a query dimension of 16 for each head, and an expansion factor of 4 for the MLP. We use a dropout of 0.1 for all particle attention blocks, and no dropout for the class attention block. The choice of hyperparameters provides a reasonable baseline but is not extensively optimized."
+    },
+    {
+      "bid": "b049",
+      "kind": "heading",
+      "section": "5 Experiments",
+      "page": 6,
+      "text": "Experiments"
+    },
+    {
+      "bid": "b050",
+      "kind": "text",
+      "section": "5 Experiments",
+      "page": 6,
+      "text": "We conduct experiments on the new JetClass dataset and show the results in Section 5.1. The pre-trained ParT models are also applied to two existing datasets with fine-tuning, and the performance is compared to previous state-of-the-arts in Section 5.2."
+    },
+    {
+      "bid": "b051",
+      "kind": "heading",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 6,
+      "text": "Experiments on JetClass Dataset"
+    },
+    {
+      "bid": "b052",
+      "kind": "caption",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 1",
+      "text": "Table 1: Jet tagging performance on the JetClass dataset. ParT is compared to PFN (Komiske et al., 2019b), P-CNN (CMS Collaboration, 2020b) and the state-of-the-art ParticleNet (Qu & Gouskos, 2020). For all the metrics, a higher value indicates better performance. The ParT architecture using plain MHAs instead of P-MHAs, labelled as ParT (plain), is also shown for comparison."
+    },
+    {
+      "bid": "b053",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 1",
+      "text": "Table 1 (Jet tagging performance on the JetClass dataset. ParT is compared to PFN (Komiske et al., 2019b), P-CNN (CMS Collaboration, 2020b) and the state-of-the-art ParticleNet (Qu & Gouskos, 2020). For all the metrics, a higher value indicates better performance. The ParT architecture using plain MHAs instead of P-MHAs, labelled as ParT (plain), is also shown for comparison.) - row: PFN | All classes / Accuracy = 0.772 | All classes / AUC = 0.9714 | H→b b̅ / Rej_50% = 2924 | H→c c̅ / Rej_50% = 841 | H→g g / Rej_50% = 75 | H→4 q / Rej_50% = 198 | H→ℓνq q' / Rej_99% = 265 | t→b q q' / Rej_50% = 797 | t→b ℓν / Rej_99.5% = 721 | W→q q' / Rej_50% = 189 | Z→q q̅ / Rej_50% = 159"
+    },
+    {
+      "bid": "b054",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 1",
+      "text": "Table 1 (Jet tagging performance on the JetClass dataset. ParT is compared to PFN (Komiske et al., 2019b), P-CNN (CMS Collaboration, 2020b) and the state-of-the-art ParticleNet (Qu & Gouskos, 2020). For all the metrics, a higher value indicates better performance. The ParT architecture using plain MHAs instead of P-MHAs, labelled as ParT (plain), is also shown for comparison.) - row: P-CNN | All classes / Accuracy = 0.809 | All classes / AUC = 0.9789 | H→b b̅ / Rej_50% = 4890 | H→c c̅ / Rej_50% = 1276 | H→g g / Rej_50% = 88 | H→4 q / Rej_50% = 474 | H→ℓνq q' / Rej_99% = 947 | t→b q q' / Rej_50% = 2907 | t→b ℓν / Rej_99.5% = 2304 | W→q q' / Rej_50% = 241 | Z→q q̅ / Rej_50% = 204"
+    },
+    {
+      "bid": "b055",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 1",
+      "text": "Table 1 (Jet tagging performance on the JetClass dataset. ParT is compared to PFN (Komiske et al., 2019b), P-CNN (CMS Collaboration, 2020b) and the state-of-the-art ParticleNet (Qu & Gouskos, 2020). For all the metrics, a higher value indicates better performance. The ParT architecture using plain MHAs instead of P-MHAs, labelled as ParT (plain), is also shown for comparison.) - row: ParticleNet | All classes / Accuracy = 0.844 | All classes / AUC = 0.9849 | H→b b̅ / Rej_50% = 7634 | H→c c̅ / Rej_50% = 2475 | H→g g / Rej_50% = 104 | H→4 q / Rej_50% = 954 | H→ℓνq q' / Rej_99% = 3339 | t→b q q' / Rej_50% = 10526 | t→b ℓν / Rej_99.5% = 11173 | W→q q' / Rej_50% = 347 | Z→q q̅ / Rej_50% = 283"
+    },
+    {
+      "bid": "b056",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 1",
+      "text": "Table 1 (Jet tagging performance on the JetClass dataset. ParT is compared to PFN (Komiske et al., 2019b), P-CNN (CMS Collaboration, 2020b) and the state-of-the-art ParticleNet (Qu & Gouskos, 2020). For all the metrics, a higher value indicates better performance. The ParT architecture using plain MHAs instead of P-MHAs, labelled as ParT (plain), is also shown for comparison.) - row: **ParT** | All classes / Accuracy = **0.861** | All classes / AUC = **0.9877** | H→b b̅ / Rej_50% = **10638** | H→c c̅ / Rej_50% = **4149** | H→g g / Rej_50% = **123** | H→4 q / Rej_50% = **1864** | H→ℓνq q' / Rej_99% = **5479** | t→b q q' / Rej_50% = **32787** | t→b ℓν / Rej_99.5% = **15873** | W→q q' / Rej_50% = **543** | Z→q q̅ / Rej_50% = **402**"
+    },
+    {
+      "bid": "b057",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 1",
+      "text": "Table 1 (Jet tagging performance on the JetClass dataset. ParT is compared to PFN (Komiske et al., 2019b), P-CNN (CMS Collaboration, 2020b) and the state-of-the-art ParticleNet (Qu & Gouskos, 2020). For all the metrics, a higher value indicates better performance. The ParT architecture using plain MHAs instead of P-MHAs, labelled as ParT (plain), is also shown for comparison.) - row: ParT (plain) | All classes / Accuracy = 0.849 | All classes / AUC = 0.9859 | H→b b̅ / Rej_50% = 9569 | H→c c̅ / Rej_50% = 2911 | H→g g / Rej_50% = 112 | H→4 q / Rej_50% = 1185 | H→ℓνq q' / Rej_99% = 3868 | t→b q q' / Rej_50% = 17699 | t→b ℓν / Rej_99.5% = 12987 | W→q q' / Rej_50% = 384 | Z→q q̅ / Rej_50% = 311"
+    },
+    {
+      "bid": "b058",
+      "kind": "text",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 6,
+      "text": "Setup. For experiments on the JetClass dataset, we use the full set of particle features, including kinematics, particle identification, and trajectory displacement, as inputs. The full list of 17 features for each particle is summarized in Table 2. In addition, the 4 interaction features introduced in Equation 3 are also used for the ParT model. The training is performed on the full training set of 100 M jets. We employ the Lookahead optimizer (Zhang et al., 2019) with $k=6$ and $\\alpha=0.5$ to minimize the cross-entropy loss, and the inner optimizer is RAdam (Liu et al., 2020) with $\\beta_1=0.95$, $\\beta_2=0.999$, and $\\epsilon=10^{{-}5}$. A batch size of 512 and an initial learning rate (LR) of 0.001 are used. No weight decay is applied. We train for a total of 1 M iterations, amounting to around 5 epochs over the full training set. The LR remains constant for the first 70% of the iterations, and then decays exponentially, at an interval of every 20 k iterations, down to 1% of the initial value at the end of the training. Performance of the model is evaluated every 20 k iterations on the validation set and a model checkpoint is saved. The checkpoint with the highest accuracy on the validation set is used to evaluate the final performance on the test set."
+    },
+    {
+      "bid": "b059",
+      "kind": "caption",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2: Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons."
+    },
+    {
+      "bid": "b060",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Kinematics | Variable = $\\Delta \\eta$ | Definition = difference in pseudorapidity $\\eta$ between the particle and the jet axis | JetClass = ✓ | Top = ✓ | QG_exp = ✓ | QG_full = ✓"
+    },
+    {
+      "bid": "b061",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Kinematics | Variable = $\\Delta \\phi$ | Definition = difference in azimuthal angle $\\phi$ between the particle and the jet axis | JetClass = ✓ | Top = ✓ | QG_exp = ✓ | QG_full = ✓"
+    },
+    {
+      "bid": "b062",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Kinematics | Variable = $\\log {p_{\\text{T}}}$ | Definition = logarithm of the particle's transverse momentum p_T | JetClass = ✓ | Top = ✓ | QG_exp = ✓ | QG_full = ✓"
+    },
+    {
+      "bid": "b063",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Kinematics | Variable = $\\log E$ | Definition = logarithm of the particle's energy | JetClass = ✓ | Top = ✓ | QG_exp = ✓ | QG_full = ✓"
+    },
+    {
+      "bid": "b064",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Kinematics | Variable = $\\log\\frac{{p_{\\text{T}}}}{{p_{\\text{T}}}(\\text{jet})}$ | Definition = logarithm of the particle's p_T relative to the jet p_T | JetClass = ✓ | Top = ✓ | QG_exp = ✓ | QG_full = ✓"
+    },
+    {
+      "bid": "b065",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Kinematics | Variable = $\\log \\frac{E}{E(\\text{jet})}$ | Definition = logarithm of the particle's energy relative to the jet energy | JetClass = ✓ | Top = ✓ | QG_exp = ✓ | QG_full = ✓"
+    },
+    {
+      "bid": "b066",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Kinematics | Variable = $\\Delta R$ | Definition = angular separation between the particle and the jet axis ($\\sqrt{(\\Delta\\eta)^2 + (\\Delta\\phi)^2}$) | JetClass = ✓ | Top = ✓ | QG_exp = ✓ | QG_full = ✓"
+    },
+    {
+      "bid": "b067",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Particle identification | Variable = charge | Definition = electric charge of the particle | JetClass = ✓ | Top = — | QG_exp = ✓ | QG_full = ✓"
+    },
+    {
+      "bid": "b068",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Particle identification | Variable = Electron | Definition = if the particle is an electron (|pid|==11) | JetClass = ✓ | Top = — | QG_exp = ✓ | QG_full = ✓"
+    },
+    {
+      "bid": "b069",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Particle identification | Variable = Muon | Definition = if the particle is an muon (|pid|==13) | JetClass = ✓ | Top = — | QG_exp = ✓ | QG_full = ✓"
+    },
+    {
+      "bid": "b070",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Particle identification | Variable = Photon | Definition = if the particle is an photon (pid==22) | JetClass = ✓ | Top = — | QG_exp = ✓ | QG_full = ✓"
+    },
+    {
+      "bid": "b071",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Particle identification | Variable = CH | Definition = if the particle is an charged hadron (|pid|==211 or 321 or 2212) | JetClass = ✓ | Top = — | QG_exp = ✓ | QG_full = ✓ (Footnote: (|pid|==211) + (|pid|==321)*0.5 + (|pid|==2212)*0.2)"
+    },
+    {
+      "bid": "b072",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Particle identification | Variable = NH | Definition = if the particle is an neutral hadron (|pid|==130 or 2112 or 0) | JetClass = ✓ | Top = — | QG_exp = ✓ | QG_full = ✓ (Footnote: (|pid|==130) + (|pid|==2112)*0.2.)"
+    },
+    {
+      "bid": "b073",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Trajectory displacement | Variable = $\\tanh d_0$ | Definition = hyperbolic tangent of the transverse impact parameter value | JetClass = ✓ | Top = — | QG_exp = — | QG_full = —"
+    },
+    {
+      "bid": "b074",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Trajectory displacement | Variable = $\\tanh d_z$ | Definition = hyperbolic tangent of the longitudinal impact parameter value | JetClass = ✓ | Top = — | QG_exp = — | QG_full = —"
+    },
+    {
+      "bid": "b075",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Trajectory displacement | Variable = $\\sigma_{d_0}$ | Definition = error of the measured transverse impact parameter | JetClass = ✓ | Top = — | QG_exp = — | QG_full = —"
+    },
+    {
+      "bid": "b076",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "label": "Table 2",
+      "text": "Table 2 (Particle input features used for jet tagging on the JetClass, the top quark tagging (Top) and the quark gluon tagging (QG) datasets. For QG, we consider two scenarios: QG_exp is restricted to use only the 5-class experimentally realistic particle identification information, while QG_full uses the full set of particle identification information in the dataset and further distinguish between different types of charged hadrons and neutral hadrons.) - row: Category = Trajectory displacement | Variable = $\\sigma_{d_z}$ | Definition = error of the measured longitudinal impact parameter | JetClass = ✓ | Top = — | QG_exp = — | QG_full = —"
+    },
+    {
+      "bid": "b077",
+      "kind": "text",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 6,
+      "text": "Baselines. We compare the performance of ParT with 3 baseline models: the PFN (Komiske et al., 2019b) architecture based on Deep Sets (Zaheer et al., 2017), the P-CNN architecture used by the DeepAK8 algorithm of the CMS experiment (CMS Collaboration, 2020b), and the state-of-the-art ParticleNet architecture (Qu & Gouskos, 2020) adapted from DGCNN (Wang et al., 2019). All the models are trained end-to-end on the JetClass dataset for the same number of effective epochs for a direct comparison. For ParticleNet, we directly use the existing PyTorch implementation. For PFN and P-CNN, we re-implement them in PyTorch and verify that the published results are reproduced. The optimizer and LR schedule remain the same as in the training of ParT. The (batch size, LR) combination is re-optimized and chosen to be (512, 0.01) for ParticleNet and (4096, 0.02) for PFN and P-CNN."
+    },
+    {
+      "bid": "b078",
+      "kind": "text",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 6,
+      "text": "Results. Performance on the JetClass dataset is evaluated using the metrics described in Section 2, and the results are summarized in Table 1. The proposed ParT architecture achieves the best performance on every metric, and outperforms the existing state-of-the-art, ParticleNet, by a large margin. The overall accuracy is increased by 1.7% compared to ParticleNet. Moreover, for the physics-oriented metric, the background rejection, ParT improves over ParticleNet by a factor of 3 for t→b q q', a factor of 2 for H→4 q, and about 70% for H→c c̅. It is also clear that, the earlier PFN and P-CNN models lag substantially behind ParticleNet and ParT on this large dataset, amounting to up to an order of magnitude difference in background rejection. The large improvement of ParT is likely to lead to a significant jump in the discovery potential for related physics searches at the LHC."
+    },
+    {
+      "bid": "b079",
+      "kind": "text",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "text": "Another observation is that there is a large variation in tagging performance between signals of different types. The best separation against the background q/g jets is achieved for t→b ℓν and H→ℓνq q' signals – with the powerful ParT model, these two can be selected almost perfectly, i.e., at an efficiency of more than 99% with nearly no contamination from background jets. This opens up new territory for jet tagging at the LHC, as these types of jets have not been exploited for tagging so far."
+    },
+    {
+      "bid": "b080",
+      "kind": "text",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 7,
+      "text": "Effectiveness of P-MHA. To quantify the effectiveness of the P-MHA introduced in ParT, we carry out an ablation study by replacing the P-MHA with a standard MHA, the resulting architecture is then a plain Transformer and therefore denoted as ParT (plain). We train ParT (plain) with the same procedure as the full ParT and the performance is shown in Table 1. A drop of 1.2% in accuracy is observed compared to the full ParT, and the background rejection is reduced by 20–30% for most signals. Note that, replacing P-MHA with plain MHA implies that the particle interaction input is discarded completely, but this does not lead to any reduction of information content, as the interaction features defined in Equation 3 are derived purely from the energy-momentum 4-vectors, which are already used as particle features via the 7 kinematic variables presented in Table 2. Therefore, the improvement of ParT over a plain Transformer indeed arise from an efficient exploitation of the particle kinematic information using the P-MHA."
+    },
+    {
+      "bid": "b081",
+      "kind": "caption",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "label": "Table 3",
+      "text": "Table 3: Impacts of the training dataset size. Entries in bold correspond to the training using the full 100 M training dataset."
+    },
+    {
+      "bid": "b082",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "label": "Table 3",
+      "text": "Table 3 (Impacts of the training dataset size. Entries in bold correspond to the training using the full 100 M training dataset.) - row: ParticleNet (2 M) | All classes / Accuracy = 0.828 | All classes / AUC = 0.9820 | H→b b̅ / Rej_50% = 5540 | H→c c̅ / Rej_50% = 1681 | H→g g / Rej_50% = 90 | H→4 q / Rej_50% = 662 | H→ℓνq q' / Rej_99% = 1654 | t→b q q' / Rej_50% = 4049 | t→b ℓν / Rej_99.5% = 4673 | W→q q' / Rej_50% = 260 | Z→q q̅ / Rej_50% = 215"
+    },
+    {
+      "bid": "b083",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "label": "Table 3",
+      "text": "Table 3 (Impacts of the training dataset size. Entries in bold correspond to the training using the full 100 M training dataset.) - row: ParticleNet (10 M) | All classes / Accuracy = 0.837 | All classes / AUC = 0.9837 | H→b b̅ / Rej_50% = 5848 | H→c c̅ / Rej_50% = 2070 | H→g g / Rej_50% = 96 | H→4 q / Rej_50% = 770 | H→ℓνq q' / Rej_99% = 2350 | t→b q q' / Rej_50% = 5495 | t→b ℓν / Rej_99.5% = 6803 | W→q q' / Rej_50% = 307 | Z→q q̅ / Rej_50% = 253"
+    },
+    {
+      "bid": "b084",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "label": "Table 3",
+      "text": "Table 3 (Impacts of the training dataset size. Entries in bold correspond to the training using the full 100 M training dataset.) - row: **ParticleNet (100 M)** | All classes / Accuracy = 0.844 | All classes / AUC = 0.9849 | H→b b̅ / Rej_50% = 7634 | H→c c̅ / Rej_50% = 2475 | H→g g / Rej_50% = 104 | H→4 q / Rej_50% = 954 | H→ℓνq q' / Rej_99% = 3339 | t→b q q' / Rej_50% = 10526 | t→b ℓν / Rej_99.5% = 11173 | W→q q' / Rej_50% = 347 | Z→q q̅ / Rej_50% = 283"
+    },
+    {
+      "bid": "b085",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "label": "Table 3",
+      "text": "Table 3 (Impacts of the training dataset size. Entries in bold correspond to the training using the full 100 M training dataset.) - row: ParT (2 M) | All classes / Accuracy = 0.836 | All classes / AUC = 0.9834 | H→b b̅ / Rej_50% = 5587 | H→c c̅ / Rej_50% = 1982 | H→g g / Rej_50% = 93 | H→4 q / Rej_50% = 761 | H→ℓνq q' / Rej_99% = 1609 | t→b q q' / Rej_50% = 6061 | t→b ℓν / Rej_99.5% = 4474 | W→q q' / Rej_50% = 307 | Z→q q̅ / Rej_50% = 236"
+    },
+    {
+      "bid": "b086",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "label": "Table 3",
+      "text": "Table 3 (Impacts of the training dataset size. Entries in bold correspond to the training using the full 100 M training dataset.) - row: ParT (10 M) | All classes / Accuracy = 0.850 | All classes / AUC = 0.9860 | H→b b̅ / Rej_50% = 8734 | H→c c̅ / Rej_50% = 3040 | H→g g / Rej_50% = 110 | H→4 q / Rej_50% = 1274 | H→ℓνq q' / Rej_99% = 3257 | t→b q q' / Rej_50% = 12579 | t→b ℓν / Rej_99.5% = 8969 | W→q q' / Rej_50% = 431 | Z→q q̅ / Rej_50% = 324"
+    },
+    {
+      "bid": "b087",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "label": "Table 3",
+      "text": "Table 3 (Impacts of the training dataset size. Entries in bold correspond to the training using the full 100 M training dataset.) - row: **ParT (100 M)** | All classes / Accuracy = 0.861 | All classes / AUC = 0.9877 | H→b b̅ / Rej_50% = 10638 | H→c c̅ / Rej_50% = 4149 | H→g g / Rej_50% = 123 | H→4 q / Rej_50% = 1864 | H→ℓνq q' / Rej_99% = 5479 | t→b q q' / Rej_50% = 32787 | t→b ℓν / Rej_99.5% = 15873 | W→q q' / Rej_50% = 543 | Z→q q̅ / Rej_50% = 402"
+    },
+    {
+      "bid": "b088",
+      "kind": "text",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "text": "Impacts of the training dataset size. To evaluate the impacts of the training dataset size on the jet tagging performance, we perform additional trainings using only 2% and 10% of the JetClass dataset. For the former, the training is performed for only 100 k iterations, as it is already converged by then. For the latter, the training still lasts for 1 M iterations, although very little gain is observed compared to the training with only 100 k iterations. No overfitting is found in either case. The results are summarized in Table 3. For the ParticleNet model, a drop of 0.7% in accuracy is observed when the training dataset size is reduced to 10 M, and the drop in accuracy increases to 1.6% when only 2 M jets are used in the training. For the ParT model, the impact is even larger, the degradation in accuracy becomes 1.1% and 2.5% when the training dataset is reduced to 10% and 2%, respectively."
+    },
+    {
+      "bid": "b089",
+      "kind": "text",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "text": "Model complexity. Table 4 compares the model complexity of ParT with the baselines. While the number of trainable parameters is increased by more than $5\\times$ compared to ParticleNet, the number of floating point operations (FLOPs) is actually 40% lower. We also observe that the FLOPs of ParT are 30% higher than ParT (plain), which mostly comes from the encoding of the pairwise features, because the computational cost there scales quadratically with the number of particles in a jet."
+    },
+    {
+      "bid": "b090",
+      "kind": "caption",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "label": "Table 4",
+      "text": "Table 4: Number of trainable parameters and FLOPs."
+    },
+    {
+      "bid": "b091",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "label": "Table 4",
+      "text": "Table 4 (Number of trainable parameters and FLOPs.) - row: PFN | Accuracy = 0.772 | # params = 86.1 k | FLOPs = 4.62 M"
+    },
+    {
+      "bid": "b092",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "label": "Table 4",
+      "text": "Table 4 (Number of trainable parameters and FLOPs.) - row: P-CNN | Accuracy = 0.809 | # params = 354 k | FLOPs = 15.5 M"
+    },
+    {
+      "bid": "b093",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "label": "Table 4",
+      "text": "Table 4 (Number of trainable parameters and FLOPs.) - row: ParticleNet | Accuracy = 0.844 | # params = 370 k | FLOPs = 540 M"
+    },
+    {
+      "bid": "b094",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "label": "Table 4",
+      "text": "Table 4 (Number of trainable parameters and FLOPs.) - row: **ParT** | Accuracy = **0.861** | # params = 2.14 M | FLOPs = 340 M"
+    },
+    {
+      "bid": "b095",
+      "kind": "table",
+      "section": "5.1 Experiments on JetClass Dataset",
+      "page": 8,
+      "label": "Table 4",
+      "text": "Table 4 (Number of trainable parameters and FLOPs.) - row: ParT (plain) | Accuracy = 0.849 | # params = 2.13 M | FLOPs = 260 M"
+    },
+    {
+      "bid": "b096",
+      "kind": "heading",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 8,
+      "text": "Fine-Tuning for Other Datasets"
+    },
+    {
+      "bid": "b097",
+      "kind": "text",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 8,
+      "text": "Top quark tagging dataset. The top quark tagging benchmark (Butter et al., 2019) provides a dataset of 2 M (1.2/0.4/0.4 M for train/validation/test) jets in two classes, t→b q q' (signal) and q/g (background). Only kinematic features, i.e., the energy-momentum 4-vectors, are provided. Therefore, we pre-train a ParT model on the JetClass dataset using only the kinematic features, and then fine-tune it on the top quark tagging dataset. The particle input features are the 7 kinematic features listed in Table 2, the same as used by ParticleNet. The JetClass pre-training follows the same setup as described in Section 5.1. For the fine-tuning, we replace the last MLP with a new randomly-initialized MLP with 2 output nodes, and then fine-tune all the weights on the top tagging dataset for 20 epochs. A smaller LR of 0.0001 is used for the pre-trained weights, while a larger LR of 0.005 is used to update the randomly-initialized weights of the MLP. The LR remains constant across the full training, with a weight decay of 0.01. We run a total of 9 experiments, starting from the same pre-trained model but different random initializations of the replaced MLP, and report the performance of the model with median accuracy and the spread across the 9 trainings, following the procedure used by ParticleNet. For comparison, we also train ParT from scratch on this dataset for 20 epochs, using a start LR of 0.001, a schedule that decays the LR to 1% in the last 30% of the epochs, and a weight decay of 0.01. Both results are presented in Table 5. The pre-trained ParT achieves a significant improvement over the existing baselines, increasing Rej_30% by 70% compared to ParticleNet, and by 26% compared to the best-performing model on this dataset, LorentzNet. On the other hand, the ParT model trained from scratch only reaches similar performance as ParticleNet. We also investigate a similar pre-training and fine-tuning procedure using the ParticleNet model, but only a small improvement is observed compared to the training from scratch, due to the limited capacity of the ParticleNet model."
+    },
+    {
+      "bid": "b098",
+      "kind": "caption",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 5",
+      "text": "Table 5: Comparison between ParT and existing models on the top quark tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), JEDI-net (Moreno et al., 2020), PCT (Mikuni & Canelli, 2021), LGN (Bogatskiy et al., 2020), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022)."
+    },
+    {
+      "bid": "b099",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 5",
+      "text": "Table 5 (Comparison between ParT and existing models on the top quark tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), JEDI-net (Moreno et al., 2020), PCT (Mikuni & Canelli, 2021), LGN (Bogatskiy et al., 2020), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022).) - row: P-CNN | Accuracy = 0.930 | AUC = 0.9803 | Rej_50% = 201±4 | Rej_30% = 759±24"
+    },
+    {
+      "bid": "b100",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 5",
+      "text": "Table 5 (Comparison between ParT and existing models on the top quark tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), JEDI-net (Moreno et al., 2020), PCT (Mikuni & Canelli, 2021), LGN (Bogatskiy et al., 2020), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022).) - row: PFN | Accuracy = — | AUC = 0.9819 | Rej_50% = 247±3 | Rej_30% = 888±17"
+    },
+    {
+      "bid": "b101",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 5",
+      "text": "Table 5 (Comparison between ParT and existing models on the top quark tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), JEDI-net (Moreno et al., 2020), PCT (Mikuni & Canelli, 2021), LGN (Bogatskiy et al., 2020), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022).) - row: ParticleNet | Accuracy = 0.940 | AUC = 0.9858 | Rej_50% = 397±7 | Rej_30% = 1615±93"
+    },
+    {
+      "bid": "b102",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 5",
+      "text": "Table 5 (Comparison between ParT and existing models on the top quark tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), JEDI-net (Moreno et al., 2020), PCT (Mikuni & Canelli, 2021), LGN (Bogatskiy et al., 2020), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022).) - row: JEDI-net (w/ $\\sum O$) | Accuracy = 0.930 | AUC = 0.9807 | Rej_50% = — | Rej_30% = 774.6"
+    },
+    {
+      "bid": "b103",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 5",
+      "text": "Table 5 (Comparison between ParT and existing models on the top quark tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), JEDI-net (Moreno et al., 2020), PCT (Mikuni & Canelli, 2021), LGN (Bogatskiy et al., 2020), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022).) - row: PCT | Accuracy = 0.940 | AUC = 0.9855 | Rej_50% = 392±7 | Rej_30% = 1533±101"
+    },
+    {
+      "bid": "b104",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 5",
+      "text": "Table 5 (Comparison between ParT and existing models on the top quark tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), JEDI-net (Moreno et al., 2020), PCT (Mikuni & Canelli, 2021), LGN (Bogatskiy et al., 2020), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022).) - row: LGN | Accuracy = 0.929 | AUC = 0.964 | Rej_50% = — | Rej_30% = 435±95"
+    },
+    {
+      "bid": "b105",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 5",
+      "text": "Table 5 (Comparison between ParT and existing models on the top quark tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), JEDI-net (Moreno et al., 2020), PCT (Mikuni & Canelli, 2021), LGN (Bogatskiy et al., 2020), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022).) - row: rPCN | Accuracy = — | AUC = 0.9845 | Rej_50% = 364±9 | Rej_30% = 1642±93"
+    },
+    {
+      "bid": "b106",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 5",
+      "text": "Table 5 (Comparison between ParT and existing models on the top quark tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), JEDI-net (Moreno et al., 2020), PCT (Mikuni & Canelli, 2021), LGN (Bogatskiy et al., 2020), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022).) - row: LorentzNet | Accuracy = 0.942 | AUC = 0.9868 | Rej_50% = 498±18 | Rej_30% = 2195±173"
+    },
+    {
+      "bid": "b107",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 5",
+      "text": "Table 5 (Comparison between ParT and existing models on the top quark tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), JEDI-net (Moreno et al., 2020), PCT (Mikuni & Canelli, 2021), LGN (Bogatskiy et al., 2020), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022).) - row: ParT | Accuracy = 0.940 | AUC = 0.9858 | Rej_50% = 413±16 | Rej_30% = 1602±81"
+    },
+    {
+      "bid": "b108",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 5",
+      "text": "Table 5 (Comparison between ParT and existing models on the top quark tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), JEDI-net (Moreno et al., 2020), PCT (Mikuni & Canelli, 2021), LGN (Bogatskiy et al., 2020), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022).) - row: ParticleNet-f.t. | Accuracy = 0.942 | AUC = 0.9866 | Rej_50% = 487±9 | Rej_30% = 1771±80"
+    },
+    {
+      "bid": "b109",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 5",
+      "text": "Table 5 (Comparison between ParT and existing models on the top quark tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), JEDI-net (Moreno et al., 2020), PCT (Mikuni & Canelli, 2021), LGN (Bogatskiy et al., 2020), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022).) - row: **ParT-f.t.** | Accuracy = **0.944** | AUC = **0.9877** | Rej_50% = **691±15** | Rej_30% = **2766±130**"
+    },
+    {
+      "bid": "b110",
+      "kind": "text",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 8,
+      "text": "Quark-gluon tagging dataset. We also benchmark ParT on the quark-gluon tagging dataset (Komiske et al., 2019a) proposed in Komiske et al. (2019b), the target of which is to separate jets initiated by quarks (signal) from those by gluons (background). This dataset also consists of 2 M jets, with a recommended train/validation/test splitting of 1.6/0.2/0.2 M. It provides not only the kinematic features, but also particle identification information. We consider two scenarios in the usage of the particle identification information. In the “exp” scenario, we restrict the information to only 5 classes and do not attempt to separate electrically charged (and neural) hadrons of different types, which is the procedure adopted by ParticleNet, and also prescribed by the JetClass dataset. In the “full” scenario, we consider all particle types and further distinguish electrically charged (and neural) hadrons into more types, such as pions, kaons, and protons. We perform the pre-training on JetClass using only kinematic and particle identification inputs under the “exp” scenario. For the fine-tuning, we then carry out experiments in both scenarios. The construction of the input features is described in Table 2. The pre-training and fine-tuning setup is the same as in the top quark tagging benchmark, and the fine-tuning also lasts for 20 epochs. Results are summarized in Table 6. The pre-trained ParT achieves the best performance and improves existing baselines by a large margin in both scenarios."
+    },
+    {
+      "bid": "b111",
+      "kind": "caption",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6: Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information."
+    },
+    {
+      "bid": "b112",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6 (Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information.) - row: P-CNN_exp | Accuracy = 0.827 | AUC = 0.9002 | Rej_50% = 34.7 | Rej_30% = 91.0"
+    },
+    {
+      "bid": "b113",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6 (Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information.) - row: PFN_exp | Accuracy = — | AUC = 0.9005 | Rej_50% = 34.7±0.4 | Rej_30% = —"
+    },
+    {
+      "bid": "b114",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6 (Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information.) - row: ParticleNet_exp | Accuracy = 0.840 | AUC = 0.9116 | Rej_50% = 39.8±0.2 | Rej_30% = 98.6±1.3"
+    },
+    {
+      "bid": "b115",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6 (Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information.) - row: rPCN_exp | Accuracy = — | AUC = 0.9081 | Rej_50% = 38.6±0.5 | Rej_30% = —"
+    },
+    {
+      "bid": "b116",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6 (Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information.) - row: ParT_exp | Accuracy = 0.840 | AUC = 0.9121 | Rej_50% = 41.3±0.3 | Rej_30% = 101.2±1.1"
+    },
+    {
+      "bid": "b117",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6 (Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information.) - row: ParticleNet-f.t._exp | Accuracy = 0.839 | AUC = 0.9115 | Rej_50% = 40.1±0.2 | Rej_30% = 100.3±1.0"
+    },
+    {
+      "bid": "b118",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6 (Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information.) - row: **ParT-f.t._exp** | Accuracy = **0.843** | AUC = **0.9151** | Rej_50% = **42.4±0.2** | Rej_30% = **107.9±0.5**"
+    },
+    {
+      "bid": "b119",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6 (Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information.) - row: PFN_full | Accuracy = — | AUC = 0.9052 | Rej_50% = 37.4±0.7 | Rej_30% = —"
+    },
+    {
+      "bid": "b120",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6 (Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information.) - row: ABCNet_full | Accuracy = 0.840 | AUC = 0.9126 | Rej_50% = 42.6±0.4 | Rej_30% = 118.4±1.5"
+    },
+    {
+      "bid": "b121",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6 (Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information.) - row: PCT_full | Accuracy = 0.841 | AUC = 0.9140 | Rej_50% = 43.2±0.7 | Rej_30% = 118.0±2.2"
+    },
+    {
+      "bid": "b122",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6 (Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information.) - row: LorentzNet_full | Accuracy = 0.844 | AUC = 0.9156 | Rej_50% = 42.4±0.4 | Rej_30% = 110.2±1.3"
+    },
+    {
+      "bid": "b123",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6 (Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information.) - row: ParT_full | Accuracy = 0.849 | AUC = 0.9203 | Rej_50% = 47.9±0.5 | Rej_30% = 129.5±0.9"
+    },
+    {
+      "bid": "b124",
+      "kind": "table",
+      "section": "5.2 Fine-Tuning for Other Datasets",
+      "page": 9,
+      "label": "Table 6",
+      "text": "Table 6 (Comparison between ParT and existing models on the quark-gluon tagging dataset. ParT refers to the model trained from scratch on this dataset. ParticleNet-f.t. and ParT-f.t. denote the corresponding models pre-trained on JetClass and fine-tuned on this dataset. Results for other models are quoted from their published results: P-CNN and ParticleNet (Qu & Gouskos, 2020), PFN (Komiske et al., 2019b), ABCNet (Mikuni & Canelli, 2020), PCT (Mikuni & Canelli, 2021), rPCN (Shimmin, 2021), and LorentzNet (Gong et al., 2022). The subscript “exp” and “full” distinguish models using partial or full particle identification information.) - row: **ParT-f.t._full** | Accuracy = **0.852** | AUC = **0.9230** | Rej_50% = **50.6±0.2** | Rej_30% = **138.7±1.3**"
+    },
+    {
+      "bid": "b125",
+      "kind": "heading",
+      "section": "6 Discussion and Conclusion",
+      "page": 9,
+      "text": "Discussion and Conclusion"
+    },
+    {
+      "bid": "b126",
+      "kind": "text",
+      "section": "6 Discussion and Conclusion",
+      "page": 9,
+      "text": "Large-scale datasets have always been a catalyst for new breakthroughs in deep learning. In this work, we present JetClass, a new large-scale open dataset to advance deep learning research in particle physics. The dataset consists of 100 M simulated jets, about two orders of magnitude larger than existing public jet datasets, and covers a broad spectrum of 10 classes of jets in total, including several novel types that have not been studied with deep learning so far. While we focus on investigating a classification task, i.e., jet tagging, with this dataset, we highlight that this dataset can serve as the basis for many important deep learning researches in particle physics, e.g., unsupervised or self-supervised training techniques for particle physics (e.g., Dillon et al. (2021)), generative models for high-fidelity fast simulation of particle collisions (e.g., Kansal et al. (2021a)), regression models to predict jet energy and momentum with higher precision (e.g., CMS Collaboration (2020a)), and more. We invite the community to explore and experiment with this dataset and extend the boundary of deep learning and particle physics even further."
+    },
+    {
+      "bid": "b127",
+      "kind": "text",
+      "section": "6 Discussion and Conclusion",
+      "page": 9,
+      "text": "With this large dataset, we introduce Particle Transformer (ParT), a new architecture that substantially improves jet tagging performance over previous state-of-the-art. We propose it as a new jet tagging baseline for future research to improve upon. The effectiveness of ParT arises mainly from the augmented self-attention, in which we incorporate physics-inspired pairwise interactions together with the machine-learned dot-product attention. This approach is likely to be effective for other tasks on similar datasets, such as point clouds or many-body systems, especially when prior knowledge is available to describe the interaction or the geometry. On the other hand, one limitation of using the full pairwise interaction matrix is the increase in computational time and memory consumption. Novel approaches for particle (point) embeddings and self-attentions that alleviate the computational cost (e.g., Zhou et al. (2021); Kitaev et al. (2020)) could be an interesting direction for future research."
+    },
+    {
+      "bid": "b128",
+      "kind": "heading",
+      "section": "Acknowledgements",
+      "page": 9,
+      "text": "Acknowledgements"
+    },
+    {
+      "bid": "b129",
+      "kind": "text",
+      "section": "Acknowledgements",
+      "page": 9,
+      "text": "We are grateful to Loukas Gouskos, Qiang Li, and Alexandre De Moor for many helpful discussions. The work of C. Li and S. Qian is supported by National Natural Science Foundation of China under Grants No. 12061141002."
+    }
+  ]
+}

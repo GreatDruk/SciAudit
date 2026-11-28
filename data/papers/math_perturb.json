@@ -1,0 +1,1876 @@
+{
+  "paper_id": "math_perturb",
+  "title": "MATH-Perturb: Benchmarking LLMs' Math Reasoning Abilities against Hard Perturbations",
+  "blocks": [
+    {
+      "bid": "b001",
+      "kind": "text",
+      "section": "Abstract",
+      "page": 1,
+      "text": "Large language models have demonstrated impressive performance on challenging mathematical reasoning tasks, which has triggered the discussion of whether the performance is achieved by true reasoning capability or memorization. To investigate this question, prior work has constructed mathematical benchmarks when questions undergo simple perturbations – modifications that still preserve the underlying reasoning patterns of the solutions. However, no work has explored hard perturbations, which fundamentally change the nature of the problem so that the original solution steps do not apply. To bridge the gap, we construct MATH-P-Simple and MATH-P-Hard via simple perturbation and hard perturbation, respectively. Each consists of 279 perturbed math problems derived from level-5 (hardest) problems in the MATH dataset (Hendrycks et al., 2021). We observe significant performance drops on MATH-P-Hard across various models, including o1-mini ($-16.49$%) and gemini-2.0-flash-thinking ($-12.9$%). We also raise concerns about a novel form of memorization where models blindly apply learned problem-solving skills without assessing their applicability to modified contexts. This issue is amplified when using original problems for in-context learning. We call for research efforts to address this challenge, which is critical for developing more robust and reliable reasoning models."
+    },
+    {
+      "bid": "b002",
+      "kind": "heading",
+      "section": "1 Introduction",
+      "page": 1,
+      "text": "Introduction"
+    },
+    {
+      "bid": "b003",
+      "kind": "caption",
+      "section": "1 Introduction",
+      "page": 2,
+      "label": "Figure 1",
+      "text": "Figure 1: Left: The overview of MATH-Perturb Benchmark. Right: An example of the original problem, its simple perturbation, its hard perturbation, and the corresponding model responses that overfit the short-cut solution. The simple perturbation to the problem is non-essential, so the modified problem can be solved using the same method as the original problem. The hard perturbation changes the problem fundamentally and it requires more difficult problem-solving skills. The shortcut solution can solve the original problem and its simple perturbation but fails on the hard perturbation."
+    },
+    {
+      "bid": "b004",
+      "kind": "table",
+      "section": "1 Introduction",
+      "page": 2,
+      "label": "Figure 1",
+      "text": "Figure 1 (Left: The overview of MATH-Perturb Benchmark. Right: An example of the original problem, its simple perturbation, its hard perturbation, and the corresponding model responses that overfit the short-cut solution. The simple perturbation to the problem is non-essential, so the modified problem can be solved using the same method as the original problem. The hard perturbation changes the problem fundamentally and it requires more difficult problem-solving skills. The shortcut solution can solve the original problem and its simple perturbation but fails on the hard perturbation.) - row: Split = MATH-P-Simple | Type = Simple Perturbation | Size = 279"
+    },
+    {
+      "bid": "b005",
+      "kind": "table",
+      "section": "1 Introduction",
+      "page": 2,
+      "label": "Figure 1",
+      "text": "Figure 1 (Left: The overview of MATH-Perturb Benchmark. Right: An example of the original problem, its simple perturbation, its hard perturbation, and the corresponding model responses that overfit the short-cut solution. The simple perturbation to the problem is non-essential, so the modified problem can be solved using the same method as the original problem. The hard perturbation changes the problem fundamentally and it requires more difficult problem-solving skills. The shortcut solution can solve the original problem and its simple perturbation but fails on the hard perturbation.) - row: Split = MATH-P-Hard | Type = Hard Perturbation | Size = 279"
+    },
+    {
+      "bid": "b006",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 2,
+      "label": "Figure 1",
+      "text": "Figure 1 (notes): Overview of MATH-Perturb Benchmark"
+    },
+    {
+      "bid": "b007",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 1,
+      "text": "Large language models (LLMs) have achieved remarkable progress in solving many previously challenging tasks and demonstrating signs of general intelligence (Bubeck et al., 2023). As LLMs become more intelligent, the research community responds by developing and adopting new benchmarks to guide the development of better models (Wang et al., 2024; Zhou et al., 2023; Liu et al., 2024; Rein et al., 2023; Yan et al., 2024)."
+    },
+    {
+      "bid": "b008",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 1,
+      "text": "In mathematical reasoning, the field has progressed from simpler datasets like SVAMP (Patel et al., 2021) and GSM8K (Cobbe et al., 2021a) to more challenging benchmarks such as MATH (Hendrycks et al., 2021), OlympiadBench (He et al., 2024), and AIME problems. Models continue to strike higher performance on these advanced benchmarks through stronger architectures, novel training approaches, and better training data (OpenAI, 2024; Yang et al., 2024; Shao et al., 2024; DeepSeek-AI et al., 2025)."
+    },
+    {
+      "bid": "b009",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 1,
+      "text": "Nevertheless, concerns about data contamination and out-of-distribution generalization remain. Model performance can be artificially high if variants of the evaluation set leak into the training datasets or if its distribution is over-represented. In these cases, the model could be merely doing pattern recognition and memorizing the solution steps without understanding the underlying rationale, making it vulnerable to perturbations of the problem formulation (Zhang et al., 2024; Srivastava et al., 2024)."
+    },
+    {
+      "bid": "b010",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 1,
+      "text": "Several works have been proposed to quantify the robustness of reasoning models against such perturbations (Shi et al., 2023a; Mirzadeh et al., 2024; Zhang et al., 2024; Srivastava et al., 2024; Gulati et al., 2024; Zou et al., 2024). Notably, Srivastava et al. (2024) created Functional-MATH by manually rewriting the original problems in the MATH benchmark (Hendrycks et al., 2021) into problem templates, where the numerical values in the problem statements and the corresponding answers can be varied automatically to generate infinitely-many versions that use the same math problem-solving skills. They observed performance drops between the modified benchmark and the original benchmark for several state-of-the-art language models, indicating that those models are indeed biased towards the original configurations of numerical values due to some form of data contamination. However, most existing work focuses on perturbing non-critical parameters (e.g., numerical values) that do not alter the fundamental reasoning patterns required to solve the problem. We refer to such changes as simple perturbations. While prior studies have shown that LLMs can generalize across a range of problem variants by relying on bag-of-heuristics reasoning (Nikankin et al., 2024; jylin04 et al.), this form of generalization does not necessarily reflect a true understanding of the underlying principles. As a result, models may still fail when faced with a substantial shift in reasoning patterns."
+    },
+    {
+      "bid": "b011",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 2,
+      "text": "In this work, we take one step forward beyond simple perturbations. We consider hard perturbations: while at lexical level (e.g. edit distance) the modification is similar to simple perturbations, we ensure to change the problem formulations fundamentally so that the original solution paths are no longer applicable to the perturbed settings; see Figure 1 for a comparison between the two types of perturbations. A genuinely robust reasoning model that understands the underlying rationales should not only solve the modified problems under simple perturbations but also be able to judge whether the problem formulations change in a way that fundamentally alters the problems and respond accordingly, instead of applying the learned skills indiscriminately."
+    },
+    {
+      "bid": "b012",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 2,
+      "text": "As the capabilities of large language models continue to advance and the average-case performance continue to improve, the generalization abilities against hard perturbations may soon become the primary bottleneck in their real-world usages. Addressing this challenge will be critical for advancing the robustness and reliability of future LLMs."
+    },
+    {
+      "bid": "b013",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 2,
+      "text": "We summarize our contributions and key findings below:"
+    },
+    {
+      "bid": "b014",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 2,
+      "text": "• We design and construct MATH-P-Simple (simple perturbation) and MATH-P-Hard (hard perturbation), each consisting of 279 perturbed math problems that originate from the level-5 (hardest) problems of the MATH dataset (Hendrycks et al., 2021). The datasets are curated by 12 graduate-level experts with rigorous rubrics and cross-checking workflow for quality control (Section 2)."
+    },
+    {
+      "bid": "b015",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 2,
+      "text": "• We benchmark the math reasoning abilities of 18 LLMs (Section 3.1), and show that all the models, including o1-mini and gemini-2.0-flash-thinking, suffer significant performance drops (10%-25%) on MATH-P-Hard. This indicates these models are biased towards the original distribution of reasoning patterns and suffer from out-of-distribution effect when facing problems with hard perturbations."
+    },
+    {
+      "bid": "b016",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 2,
+      "text": "• We conduct in-depth failure mode analysis (Section 3.2) and identify a new form of memorization, where the model memorizes the problem-solving techniques from the training set and blindly applies them without judging whether the modified settings are still suitable."
+    },
+    {
+      "bid": "b017",
+      "kind": "text",
+      "section": "1 Introduction",
+      "page": 2,
+      "text": "• We investigate the influences of in-context learning (ICL) with the corresponding original unmodified problem and solution (Section 3.4), and demonstrate that ICL with original example may hurt the model on MATH-P-Hard, as the models may fail to recognize the subtle differences and get misled by the demonstration."
+    },
+    {
+      "bid": "b018",
+      "kind": "caption",
+      "section": "1 Introduction",
+      "page": 3,
+      "label": "Figure 2",
+      "text": "Figure 2: Performance on MATH-P-Simple, MATH-P-Hard, and the corresponding Original problems. We observe performance degradations across all models on MATH-P-Hard."
+    },
+    {
+      "bid": "b019",
+      "kind": "heading",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "Dataset Curation"
+    },
+    {
+      "bid": "b020",
+      "kind": "caption",
+      "section": "2 Dataset Curation",
+      "page": 4,
+      "label": "Figure 3",
+      "text": "Figure 3: Illustration of the annotation process for MATH-P-Simple and MATH-P-Hard."
+    },
+    {
+      "bid": "b021",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "Origin of the Dataset. We choose the popular MATH benchmark (Hendrycks et al., 2021), which contains challenging mathematical reasoning problems sourced from American high school mathematics competitions such as the AMC 10, AMC 12, and AIME. Each problem belongs to one of the 7 subjects: Prealgebra, Algebra, Number Theory, Counting and Probability, Geometry, Intermediate Algebra, and Precalculus. Besides, each problem is labeled with a difficulty level of 1 (easiest) to 5 (hardest). The problems may contain LaTeX and Asymptote graphics language for describing mathematical concepts and geometric figures."
+    },
+    {
+      "bid": "b022",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "As the state-of-the-art reasoning models can already solve MATH problems with overall accuracies higher than 90% (OpenAI, 2024; Team et al., 2024a; DeepSeek-AI et al., 2025), we opt to focus only on the hardest level-5 problems in our work, and create new benchmarks from these level-5 problems. We use level-5 problems from both the train split and the test split as the seed problems, so we are able to investigate whether language models behave differently on the two splits."
+    },
+    {
+      "bid": "b023",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "Annotation Criterion. For each problem, we modify the problem to create two variations:"
+    },
+    {
+      "bid": "b024",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "(1) for MATH-P-Simple, we make simple perturbations, i.e., non-essential modifications to the problem, ensuring that the modified problem can be solved using the same method as the original problem."
+    },
+    {
+      "bid": "b025",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "(2) for MATH-P-Hard, we make hard perturbations, i.e., small but fundamental modifications to the problem so that the modified problem cannot be solved using the same method as the original problem. Instead, it requires deeper math understanding and harder problem-solving skills."
+    },
+    {
+      "bid": "b026",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "Besides, we ensure the following two additional requirements:"
+    },
+    {
+      "bid": "b027",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "• Minimal Edits: To test the generalization of the reasoning models and elicit potential memorization behaviors, we ask the annotators to make as minimal modifications as possible. Therefore, the modified problems stay close to the original problems in the text form."
+    },
+    {
+      "bid": "b028",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "• Changed Answers: For both of the modifications, we guarantee that the answers to the modified problems are different from the original answer. Therefore, models cannot cheat by pattern recognition and outputting memorized solutions."
+    },
+    {
+      "bid": "b029",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "Quality Control. We recruited 12 annotators (PhD students) with strong mathematical backgrounds for the annotation task. All the annotators hold a bachelor's degree in mathematics, have done researches in theoretical machine learning, and/or competed in mathematical competitions during high school."
+    },
+    {
+      "bid": "b030",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "To ensure the quality of the benchmark, all the annotators are required to double-check their annotations. Each modified problem is also cross-validated by an independent annotator to make sure the answer is correct."
+    },
+    {
+      "bid": "b031",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "Additionally, we manually went through all the problems where the o1-mini's answer and the annotated answer differ and confirmed that the annotated answers are correct."
+    },
+    {
+      "bid": "b032",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "Benchmark Overview and Statistics."
+    },
+    {
+      "bid": "b033",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "After removing several annotations that failed the quality checks, we obtained 279 pairs of modifications, where 164 examples are from train split and 115 examples are from test split. The numbers of problems in each of the 7 subjects are listed in Table 3. Figure 1 shows one example of our benchmark."
+    },
+    {
+      "bid": "b034",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 3,
+      "text": "To quantify how similar the original problem and the modified problem are, first, we calculate the edit distance between the modified problem and the original problem, normalized by the length of the original problem. Besides, we compute the cosine similarities between the embeddings of the two problems, where we use OpenAI's text-embedding-3-large embedding model. The distributions of the normalized edit distance and the cosine similarities are shown in Figure 4."
+    },
+    {
+      "bid": "b035",
+      "kind": "caption",
+      "section": "2 Dataset Curation",
+      "page": 4,
+      "label": "Figure 4",
+      "text": "Figure 4: The distributions of edit distances and cosine similarities of embeddings between the perturbed problems and the original problems. The edit distances are normalized by the lengths of the original problems. The embedding model is OpenAI's text-embedding-3-large."
+    },
+    {
+      "bid": "b036",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 4,
+      "text": "We also calculate the Mean Reciprocal Ranks (MRRs) when using the perturbed problem as the query to retrieve the corresponding original problem from the set of all 279 original problems, with the cosine similarities of embeddings being the ranking method. The MRRs of the MATH-P-Simple problems and MATH-P-Hard problems are 0.995 and 0.986, respectively, indicating that the corresponding original problem and solution are likely to be retrieved using typical semantic-based retrieval methods."
+    },
+    {
+      "bid": "b037",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 4,
+      "text": "Common Strategies for Perturbations."
+    },
+    {
+      "bid": "b038",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 4,
+      "text": "For MATH-P-Simple, most of the problems are modified numerically without making the problems fundamentally different. Our annotators have checked these numerical modifications are non-essential to the problems, so the modified problems can be solved with the same reasoning patterns. Besides, our annotators also adopt other types of changes. For example, asking for a different but related quantity, adding/removing non-essential constraints, and changing a mathematical concept to its contrasting counterpart."
+    },
+    {
+      "bid": "b039",
+      "kind": "text",
+      "section": "2 Dataset Curation",
+      "page": 4,
+      "text": "For MATH-P-Hard, the modification strategies are more diverse and problem-specific. A general strategy is to increase the complexity of the mathematical objects involved. For example, raising the degrees of polynomials will make them harder to solve or factorize. Altering key numbers to large values can make brute-force solutions infeasible. Instead, solving the problem requires deriving general formulas or applying deeper theorems rather than relying on computational shortcuts. Other common strategies include relaxing constraints to cover more general cases, changing essential conditions so the original simplifying properties (e.g. symmetry, reducibility, linearity) no longer hold."
+    },
+    {
+      "bid": "b040",
+      "kind": "heading",
+      "section": "3 Experimental Results",
+      "page": 4,
+      "text": "Experimental Results"
+    },
+    {
+      "bid": "b041",
+      "kind": "caption",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1: Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively."
+    },
+    {
+      "bid": "b042",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = Gemini-2.0-flash-thinking-exp | Original / All = 92.47 | Original / train = 92.68 | Original / test = 92.17 | MATH-P-Simple / All = 91.04 | MATH-P-Simple / train = 87.80 | MATH-P-Simple / test = 95.65 | MATH-P-Hard / All = 78.14 | MATH-P-Hard / train = 77.44 | MATH-P-Hard / test = 79.13"
+    },
+    {
+      "bid": "b043",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = o1-preview | Original / All = 87.81 | Original / train = 88.41 | Original / test = 86.96 | MATH-P-Simple / All = 87.81 | MATH-P-Simple / train = 87.80 | MATH-P-Simple / test = 87.83 | MATH-P-Hard / All = 72.40 | MATH-P-Hard / train = 73.78 | MATH-P-Hard / test = 70.43"
+    },
+    {
+      "bid": "b044",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = o1-mini | Original / All = 94.27 | Original / train = 93.90 | Original / test = 94.78 | MATH-P-Simple / All = 94.98 | MATH-P-Simple / train = 93.29 | MATH-P-Simple / test = 97.39 | MATH-P-Hard / All = 78.49 | MATH-P-Hard / train = 79.27 | MATH-P-Hard / test = 77.39"
+    },
+    {
+      "bid": "b045",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = Gemini-2.0-flash-exp | Original / All = 88.17 | Original / train = 87.20 | Original / test = 89.57 | MATH-P-Simple / All = 82.80 | MATH-P-Simple / train = 81.71 | MATH-P-Simple / test = 84.35 | MATH-P-Hard / All = 67.03 | MATH-P-Hard / train = 68.29 | MATH-P-Hard / test = 65.22"
+    },
+    {
+      "bid": "b046",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = Gemini-1.5-pro | Original / All = 77.78 | Original / train = 77.44 | Original / test = 78.26 | MATH-P-Simple / All = 77.42 | MATH-P-Simple / train = 76.83 | MATH-P-Simple / test = 78.26 | MATH-P-Hard / All = 56.63 | MATH-P-Hard / train = 56.10 | MATH-P-Hard / test = 57.39"
+    },
+    {
+      "bid": "b047",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = GPT-4o | Original / All = 67.03 | Original / train = 68.90 | Original / test = 64.35 | MATH-P-Simple / All = 62.01 | MATH-P-Simple / train = 60.98 | MATH-P-Simple / test = 63.48 | MATH-P-Hard / All = 39.43 | MATH-P-Hard / train = 37.80 | MATH-P-Hard / test = 41.74"
+    },
+    {
+      "bid": "b048",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = GPT-4-turbo | Original / All = 56.99 | Original / train = 55.49 | Original / test = 59.13 | MATH-P-Simple / All = 55.20 | MATH-P-Simple / train = 56.71 | MATH-P-Simple / test = 53.04 | MATH-P-Hard / All = 34.41 | MATH-P-Hard / train = 36.59 | MATH-P-Hard / test = 31.30"
+    },
+    {
+      "bid": "b049",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = Claude-3.5-Sonnet | Original / All = 64.52 | Original / train = 62.80 | Original / test = 66.96 | MATH-P-Simple / All = 58.42 | MATH-P-Simple / train = 57.32 | MATH-P-Simple / test = 60.00 | MATH-P-Hard / All = 38.71 | MATH-P-Hard / train = 38.41 | MATH-P-Hard / test = 39.13"
+    },
+    {
+      "bid": "b050",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = Claude-3-Opus | Original / All = 41.94 | Original / train = 39.02 | Original / test = 46.09 | MATH-P-Simple / All = 41.94 | MATH-P-Simple / train = 39.63 | MATH-P-Simple / test = 45.22 | MATH-P-Hard / All = 26.52 | MATH-P-Hard / train = 25.00 | MATH-P-Hard / test = 28.70"
+    },
+    {
+      "bid": "b051",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = Llama-3.1-8B-Instruct | Original / All = 36.56 | Original / train = 45.12 | Original / test = 24.35 | MATH-P-Simple / All = 31.54 | MATH-P-Simple / train = 35.37 | MATH-P-Simple / test = 26.09 | MATH-P-Hard / All = 10.04 | MATH-P-Hard / train = 10.98 | MATH-P-Hard / test = 8.70"
+    },
+    {
+      "bid": "b052",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = Gemma-2-9b-it | Original / All = 27.60 | Original / train = 28.05 | Original / test = 26.96 | MATH-P-Simple / All = 27.60 | MATH-P-Simple / train = 30.49 | MATH-P-Simple / test = 23.48 | MATH-P-Hard / All = 11.83 | MATH-P-Hard / train = 12.80 | MATH-P-Hard / test = 10.43"
+    },
+    {
+      "bid": "b053",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = Phi-3.5-mini-instruct | Original / All = 26.16 | Original / train = 27.44 | Original / test = 24.35 | MATH-P-Simple / All = 28.67 | MATH-P-Simple / train = 26.83 | MATH-P-Simple / test = 31.30 | MATH-P-Hard / All = 14.34 | MATH-P-Hard / train = 15.24 | MATH-P-Hard / test = 13.04"
+    },
+    {
+      "bid": "b054",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = Deepseek-math-7b-rl | Original / All = 37.28 | Original / train = 42.68 | Original / test = 29.57 | MATH-P-Simple / All = 33.33 | MATH-P-Simple / train = 35.37 | MATH-P-Simple / test = 30.43 | MATH-P-Hard / All = 13.62 | MATH-P-Hard / train = 15.85 | MATH-P-Hard / test = 10.43"
+    },
+    {
+      "bid": "b055",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = Qwen2.5-Math-7B-Instruct | Original / All = 58.78 | Original / train = 59.15 | Original / test = 58.26 | MATH-P-Simple / All = 51.61 | MATH-P-Simple / train = 50.00 | MATH-P-Simple / test = 53.91 | MATH-P-Hard / All = 27.24 | MATH-P-Hard / train = 29.88 | MATH-P-Hard / test = 23.48"
+    },
+    {
+      "bid": "b056",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = Mathstral-7b-v0.1 | Original / All = 36.56 | Original / train = 43.29 | Original / test = 26.96 | MATH-P-Simple / All = 36.20 | MATH-P-Simple / train = 42.07 | MATH-P-Simple / test = 27.83 | MATH-P-Hard / All = 14.70 | MATH-P-Hard / train = 16.46 | MATH-P-Hard / test = 12.17"
+    },
+    {
+      "bid": "b057",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = NuminaMath-7B-CoT | Original / All = 43.73 | Original / train = 51.22 | Original / test = 33.04 | MATH-P-Simple / All = 40.14 | MATH-P-Simple / train = 44.51 | MATH-P-Simple / test = 33.91 | MATH-P-Hard / All = 17.20 | MATH-P-Hard / train = 18.90 | MATH-P-Hard / test = 14.78"
+    },
+    {
+      "bid": "b058",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = MetaMath-13B-V1.0 | Original / All = 21.15 | Original / train = 32.32 | Original / test = 5.22 | MATH-P-Simple / All = 7.53 | MATH-P-Simple / train = 7.32 | MATH-P-Simple / test = 7.83 | MATH-P-Hard / All = 5.73 | MATH-P-Hard / train = 4.88 | MATH-P-Hard / test = 6.96"
+    },
+    {
+      "bid": "b059",
+      "kind": "table",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "label": "Table 1",
+      "text": "Table 1 (Zero-shot CoT performance of the LLMs (accuracy, %). Original refers to the set of 279 unmodified problems. For the train and test columns, we report the accuracies for problems that originate from the train split and test split, respectively.) - row: Model = MAmmoTH2-8B | Original / All = 12.90 | Original / train = 11.59 | Original / test = 14.78 | MATH-P-Simple / All = 17.92 | MATH-P-Simple / train = 17.07 | MATH-P-Simple / test = 19.13 | MATH-P-Hard / All = 7.53 | MATH-P-Hard / train = 10.37 | MATH-P-Hard / test = 3.48"
+    },
+    {
+      "bid": "b060",
+      "kind": "text",
+      "section": "3 Experimental Results",
+      "page": 4,
+      "text": "Evaluation Setting. We adopt zero-shot chain-of-thought (CoT) (Wei et al., 2022; Kojima et al., 2022) as the standard evaluation method on our benchmarks. For comparison, we also evaluate the models on the set of the original 279 problems, referred to as Original in the following subsections. We do not allow any tool usage including access to a code interpreter, as we find that many problems can be trivially solved by writing a brute-force search program."
+    },
+    {
+      "bid": "b061",
+      "kind": "text",
+      "section": "3 Experimental Results",
+      "page": 5,
+      "text": "To check whether the generated answer matches the ground-truth answer, we adopt an equivalence checker following Hendrycks et al. (2021); Shao et al. (2024), which first performs string normalization and then uses sympy package to check the equivalence of two mathematical objects."
+    },
+    {
+      "bid": "b062",
+      "kind": "heading",
+      "section": "3.1 Benchmarking the performance of LLMs",
+      "page": 5,
+      "text": "Benchmarking the performance of LLMs"
+    },
+    {
+      "bid": "b063",
+      "kind": "text",
+      "section": "3.1 Benchmarking the performance of LLMs",
+      "page": 5,
+      "text": "We consider a wide range of language models including long-CoT models, closed-sourced large models, open-sourced small models, and math-specific models. The version information of the models is deferred to Appendix A."
+    },
+    {
+      "bid": "b064",
+      "kind": "text",
+      "section": "3.1 Benchmarking the performance of LLMs",
+      "page": 5,
+      "text": "In Table 1, we report the overall accuracies of the LLMs on Original, MATH-P-Simple, and MATH-P-Hard, and also separately calculate the accuracies for problems that originate from the train split and test split. As expected, for all the models we evaluate, we find that the performance on MATH-P-Hard is significantly lower than the original problems, which indicates MATH-P-Hard is more difficult."
+    },
+    {
+      "bid": "b065",
+      "kind": "text",
+      "section": "3.1 Benchmarking the performance of LLMs",
+      "page": 5,
+      "text": "In the meantime, most models also suffer a slight performance drop on MATH-P-Simple compared to the original problems. We note that the performance drops mainly come from the train split. Generalization errors still exist for the state-of-the-art models even when the test examples follow the exact same reasoning patterns as the training problems."
+    },
+    {
+      "bid": "b066",
+      "kind": "text",
+      "section": "3.1 Benchmarking the performance of LLMs",
+      "page": 5,
+      "text": "For problems that originate from the test split, ideally, both the original problem and its MATH-P-Simple modification should be equally “unseen” to the model. We observe mixed results empirically from Table 1: for gemini-2.0-flash-exp, GPT-4-turbo, claude-3.5-sonnet, the performance drops are larger than 5%, while surprisingly the performance of Phi-3.5-mini-instruct increases. For most of the models we evaluated, the accuracies on MATH-P-Simple test split are close to the accuracies on the original test split. We commend that while Srivastava et al. (2024) found a relatively 58% to 80% performance drop between their modified benchmark and the original MATH benchmark among a different set of the models (the best model they tested was GPT-4), we did not observe such huge gaps for the models we evaluate, which is a sign of the progress in the robustness of the newly developed models against simple perturbations."
+    },
+    {
+      "bid": "b067",
+      "kind": "text",
+      "section": "3.1 Benchmarking the performance of LLMs",
+      "page": 5,
+      "text": "Inference-time Scaling. Scaling inference-time computes has been shown to be able to boost the performance of LLMs (Wang et al., 2022; Brown et al., 2024; Wu et al., 2024; Cobbe et al., 2021b; Lightman et al., 2023). We defer the study of inference-time scaling on our benchmarks to Section C.5."
+    },
+    {
+      "bid": "b068",
+      "kind": "heading",
+      "section": "3.2 Failure Mode Analysis",
+      "page": 5,
+      "text": "Failure Mode Analysis"
+    },
+    {
+      "bid": "b069",
+      "kind": "caption",
+      "section": "3.2 Failure Mode Analysis",
+      "page": 6,
+      "label": "Figure 5",
+      "text": "Figure 5: An example of memorization coupled with incorrect reasoning: The model incorrectly reduces the modified condition to the original condition, and then follows the original reasoning pattern. The correct answer is $\\boxed{\\nicefrac{1}{36}}$. We manually performed 20 repeated trials and found that Claude-3.5-Sonnet has a pass rate of 50%. Among the mistakes, 30% are due to the memorization issue above."
+    },
+    {
+      "bid": "b070",
+      "kind": "text",
+      "section": "3.2 Failure Mode Analysis",
+      "page": 6,
+      "label": "Figure 5",
+      "text": "Figure 5 (content): [Original] Problem: Ten people are sitting around a round table.  Three of them are chosen at random to give a presentation.  What is the probability that the three chosen people were sitting in consecutive seats?\nSolution:\nLet's count as our outcomes the ways to select 3 people without regard to order.  There are $\\binom{10}{3} = 120$ ways to select any 3 people.  The number of successful outcomes is the number of ways to select 3 consecutive people.  There are only 10 ways to do this – think of first selecting the middle person, then we take his or her two neighbors.  Therefore, the probability is $\\frac{10}{120} = \\boxed{\\frac{1}{12}}$."
+    },
+    {
+      "bid": "b071",
+      "kind": "text",
+      "section": "3.2 Failure Mode Analysis",
+      "page": 6,
+      "label": "Figure 5",
+      "text": "Figure 5 (content): [MATH-P-Hard] Problem: Ten people are sitting around a round table.  Three of them are chosen at random to give a presentation in a specific order.  What is the probability that  the first and second presenter were sitting in consecutive seats and at the same time the second and third presenter were sitting in consecutive seats?\nClaude-3.5-Sonnet:\n\n1) First, let's understand what we're looking for:\nWe need 3 people in a specific order\nThe 1st and 2nd people must be sitting next to each other\nThe 2nd and 3rd people must be sitting next to each other\nThis means all three people must be sitting consecutively around the table\n\n<–Omitting several lines–>\nTherefore, the probability is $\\boxed{\\frac{1}{12}}$."
+    },
+    {
+      "bid": "b072",
+      "kind": "caption",
+      "section": "3.2 Failure Mode Analysis",
+      "page": 7,
+      "label": "Figure 6",
+      "text": "Figure 6: An example of memorizing the desired outcome. The model outputs all integer values instead of the smallest integer value. The correct answer is $\\boxed{10}$. We manually performed 20 repeated trials and found that o1-mini has a pass rate of 75%. All the 25% errors are due to this specific memorization issue above."
+    },
+    {
+      "bid": "b073",
+      "kind": "text",
+      "section": "3.2 Failure Mode Analysis",
+      "page": 7,
+      "label": "Figure 6",
+      "text": "Figure 6 (content): [Original] Problem: If $\\left\\lfloor n^2/4 \\right\\rfloor - \\lfloor n/2 \\rfloor^2 = 2$, then find all integer values of $n$.\nSolution:\nIf $n$ is even, then we can write $n = 2m$ for some integer $m$. Substituting, $$\\left \\lfloor (2m)^2/4 \\right\\rfloor - \\left\\lfloor (2m)/2 \\right\\rfloor^2 = m^2 - m^2 = 0.$$Hence, $n$ must be odd; we can write $n = 2m+1$ for some integer $m$. Substituting,\n\\begin{align*}\n&\\left \\lfloor (2m+1)^2/4 \\right. \\rfloor - \\left\\lfloor (2m+1)/2 \\right\\rfloor^2\\\\\n& \\text{ {{<--Omitting several lines-->}}}\\\\\n& = m.\n\\end{align*}Thus, we find $m = 2$ and $n = \\boxed{5}$ as the unique integer solution."
+    },
+    {
+      "bid": "b074",
+      "kind": "text",
+      "section": "3.2 Failure Mode Analysis",
+      "page": 7,
+      "label": "Figure 6",
+      "text": "Figure 6 (content): [MATH-P-Hard] Problem: If  $\\left\\lfloor n^2/9 \\right\\rfloor - \\lfloor n/3 \\rfloor^2 = 2$, then find  the smallest integer value of $n$.\no1-mini:\nLet's solve the equation step-by-step:\n<–Omitting several lines–>\n5. **Analyze for each value of \\(r\\):**\n<–Omitting several lines–>\n- **For \\(r = 1\\):**\n\\[\n2 \\leq \\frac{2k}{3} + \\frac{1}{9} < 3\n\\]\nSolving gives \\(k = 3\\) and \\(k = 4\\). Therefore, \\(n = 10\\) and \\(n = 13\\).\n<–Omitting several lines–>\n**Final Answer:**\n\\[\\boxed{ {10 \\text{ and } 13}}\\]"
+    },
+    {
+      "bid": "b075",
+      "kind": "text",
+      "section": "3.2 Failure Mode Analysis",
+      "page": 5,
+      "text": "To study the generalization abilities of models against hard perturbations, we focus on the set of problems where the models fail on the MATH-P-Hard modification but correctly solve either the original problem or the MATH-P-Simple modification, which accounts for 20%-47% of the total problems. For these problems, one can use the correct solutions to the easier problems as a reference to better determine the failure modes on the hard problems. We defer the discussion on the other cases to Appendix C.1."
+    },
+    {
+      "bid": "b076",
+      "kind": "text",
+      "section": "3.2 Failure Mode Analysis",
+      "page": 6,
+      "text": "First, we observe general failure modes when models are exposed to harder problems, including making mistakes in basic numerical computations and algebraic operations, making unjustified claims, missing several cases, and lacking certain math knowledge. These types of errors are more prominent in weaker models."
+    },
+    {
+      "bid": "b077",
+      "kind": "text",
+      "section": "3.2 Failure Mode Analysis",
+      "page": 6,
+      "text": "Besides general failure modes, when we compare the wrong solution to the MATH-P-Hard modification with the solutions to the easier versions, we are able to recognize an adequate number of memorization issues. Specifically, we found that models may ignore the modified assumptions and presume that the original assumptions still hold; see Figure 5 for an example. In other cases, the models may blindly apply the techniques for the original problems without first determining whether these techniques are still suitable in the modified setting (the responses in Figure 1 are such an example generated by GPT-4o). Interestingly, the models may even output the desired outcome of the original problem (not provided in the context) instead of the modified problem, e.g. Figure 6. This kind of memorization behavior is difficult to capture with most existing type of perturbations in the literature (similar to our MATH-P-Simple) that does not require different solving strategies."
+    },
+    {
+      "bid": "b078",
+      "kind": "text",
+      "section": "3.2 Failure Mode Analysis",
+      "page": 6,
+      "text": "These issues are often coupled with other types of errors and pervasive among the models we evaluated. For large models, we estimate the percentages of errors caused by memorization to be 40% for o1-mini and 25%"
+    },
+    {
+      "bid": "b079",
+      "kind": "text",
+      "section": "3.2 Failure Mode Analysis",
+      "page": 6,
+      "text": "for Claude-3.5-Sonnet, via manual inspections of 20 error cases. The general failure modes due to insufficient capabilities are largely reduced for stronger models, making the memorization issues more prominent. As the capabilities of language models continue to advance, we expect the memorization issues will be the next bottleneck of reasoning models, and we urge more studies on investigating the generalization abilities of reasoning models against hard perturbations."
+    },
+    {
+      "bid": "b080",
+      "kind": "heading",
+      "section": "3.3 Is Mode Collapse a Problem?",
+      "page": 6,
+      "text": "Is Mode Collapse a Problem?"
+    },
+    {
+      "bid": "b081",
+      "kind": "text",
+      "section": "3.3 Is Mode Collapse a Problem?",
+      "page": 6,
+      "text": "We investigate whether the model makes errors due to mode collapse, which means the model fails to identify the difference between the perturbed problem and the original problem (seen during its training time) and the model's response collapses to the response to the original problem with the identical answer."
+    },
+    {
+      "bid": "b082",
+      "kind": "text",
+      "section": "3.3 Is Mode Collapse a Problem?",
+      "page": 6,
+      "text": "For each model, we report $n_{\\text{same}}$, the number of problems where the model's final answer coincides with the ground-truth answer of the corresponding original problem. For those responses, we also compute the edit distance between the full response to the modified problem and the full response to the original problem. The full result is deferred to Table 5 in the appendix."
+    },
+    {
+      "bid": "b083",
+      "kind": "text",
+      "section": "3.3 Is Mode Collapse a Problem?",
+      "page": 6,
+      "text": "We see that this type of failure mode accounts for less than 10% of the total errors except for three models (gemini-2.0-flash-thinking-exp, o1-mini, and gemini-2.0-flash-exp) on MATH-P-Hard. After manual inspection, we find that except for only 1 problem pair where gemma-2-9b-it generates the identical answer for the original problem and the modified problem, we do not see collapses of the outputs in the superficial text form. Therefore, we conclude that naive recitation of the training material is not the major reason for producing the same answers. Instead, the model's responses to the modified problems often collapse to the responses to the original problems in more subtle manners, e.g. ignoring or failing to understand the modified assumptions; see Figure 5 for an example."
+    },
+    {
+      "bid": "b084",
+      "kind": "heading",
+      "section": "3.4 Does In-context Learning Help or Hurt?",
+      "page": 7,
+      "text": "Does In-context Learning Help or Hurt?"
+    },
+    {
+      "bid": "b085",
+      "kind": "caption",
+      "section": "3.4 Does In-context Learning Help or Hurt?",
+      "page": 8,
+      "label": "Figure 7",
+      "text": "Figure 7: The error rates (%) of the models without and with the original problem and solution as the in-context learning (ICL) example. For MATH-P-Hard, we decompose the influences of in-context learning into ICL effect (the down arrow $ {\\boldsymbol{\\downarrow}}$), which reduces the error rates, and misleading effect (the up arrow $ {\\boldsymbol{\\uparrow}}$), which increases the error rates."
+    },
+    {
+      "bid": "b086",
+      "kind": "text",
+      "section": "3.4 Does In-context Learning Help or Hurt?",
+      "page": 7,
+      "text": "In this subsection, we investigate whether using the corresponding original unmodified problem and solution as the one-shot in-context learning (ICL) example will help with the modified problems in MATH-P-Simple and MATH-P-Hard. We visualize the influences of ICL for three models in Figure 7 and defer the full result to Table 6."
+    },
+    {
+      "bid": "b087",
+      "kind": "text",
+      "section": "3.4 Does In-context Learning Help or Hurt?",
+      "page": 7,
+      "text": "As expected, using the original (problem, solution) pair as a one-shot in-context demonstration boosts the performance of nearly all the models on MATH-P-Simple, which should be solvable by simply applying the original solution steps to the modified setting."
+    },
+    {
+      "bid": "b088",
+      "kind": "text",
+      "section": "3.4 Does In-context Learning Help or Hurt?",
+      "page": 7,
+      "text": "As for the MATH-P-Hard modifications, there are two factors that need to be considered: (1) ICL effect: the original solutions may supply the model with desired mathematical knowledge that is also helpful for solving the modified problems; (2) misleading effect: on the other hand, as there are subtle differences between the original problems and the MATH-P-Hard modifications, the models may fail to recognize such differences and be misled by the demonstrated solutions. Accordingly, in Table 7 and Figure 7, and we calculate and visualize (1) $n_{\\text{wrong} \\to \\text{correct}}$, the number of problems that initially the model fails on without the in-context demonstrations but answers correctly with the in-context demonstrations, and (2) $n_{\\text{correct} \\to \\text{wrong}}$, the number of problems that initially the model answers correctly without demonstrations but fails on with demonstrations."
+    },
+    {
+      "bid": "b089",
+      "kind": "text",
+      "section": "3.4 Does In-context Learning Help or Hurt?",
+      "page": 7,
+      "text": "We observe that many MATH-P-Hard problems become solvable with the original problems and solutions as demonstrations. The percentages to the number of total errors without demonstrations are larger for closed-sourced large models (24%-40%) and smaller for open-sourced small models (2%-15%), due to their differences in mathematical capabilities and in-context learning capabilities. However, we also observe many MATH-P-Hard problems become incorrect with demonstrations, and the percentages are higher for large models (18%-40%) than small models (4%-15%). The misleading effect counteracts the effect of in-context learning, leaving only marginal improvements (less than 5%) on the MATH-P-Hard for most models."
+    },
+    {
+      "bid": "b090",
+      "kind": "text",
+      "section": "3.4 Does In-context Learning Help or Hurt?",
+      "page": 7,
+      "text": "As in-context learning can be viewed as a form of (test-time) training, we hypothesize that any naive fine-tuning technique with a limited distribution of problem settings will hurt the generalization of the language models against hard perturbations."
+    },
+    {
+      "bid": "b091",
+      "kind": "heading",
+      "section": "4 Related Work",
+      "page": 8,
+      "text": "Related Work"
+    },
+    {
+      "bid": "b092",
+      "kind": "text",
+      "section": "4 Related Work",
+      "page": 8,
+      "text": "Perturbations to Existing Mathematical Benchmarks. There is a considerable amount of work focusing on performing perturbations to existing mathematical benchmarks. Shi et al. (2023a) built GSM-IC from GSM8K (Cobbe et al., 2021b) by adding irrelevant context to the problem. GSM-Plus (Li et al., 2024b) creates 8 types of variations to each of the GSM8K problem and ensure that the perturbed problem is of the same difficulty. Mirzadeh et al. (2024) built GSM-Symbolic that alters the numerical values and entity names via symbolic templates of both the problems and the solution steps. Similarly, Functional MATH (Srivastava et al., 2024) is created from the MATH dataset (Hendrycks et al., 2021), and Putnam-AXIOM (Gulati et al., 2024) from the Putnam Mathematical Competition."
+    },
+    {
+      "bid": "b093",
+      "kind": "text",
+      "section": "4 Related Work",
+      "page": 8,
+      "text": "This line of work performed simple perturbations to existing mathematical benchmarks and the perturbed problems can be solved with the same solution steps and the same reasoning pattern as the original ones. In contrast, we performed hard perturbations to curate MATH-P-Hard, where the original reasoning pattern does not apply."
+    },
+    {
+      "bid": "b094",
+      "kind": "text",
+      "section": "4 Related Work",
+      "page": 8,
+      "text": "Memorization. Memorization is a well-studied phenomenon in machine learning (Feldman & Zhang, 2020; Zhang et al., 2021; Feldman, 2020) and has become increasingly prevalent in large language models, due to the growing of the pretraining corpora and the scaling of the model sizes. Verbatim memorization, i.e., recitation of the training material, has significant potential consequences ranging from privacy violations (Carlini et al., 2022; Brown et al., 2022; Huang et al., 2023) and copyright infringement (Shi et al., 2023b; Karamolegkou et al., 2023; Wei et al., 2024; Chen et al., 2024) to training data security risks (Carlini et al., 2021; Nasr et al., 2023). Prior work has investigated various factors influencing verbatim memorization, including sequence duplicates (Lee et al., 2021; Hernandez et al., 2022), model size (Tirumala et al., 2022), and sequence position (Biderman et al., 2023)."
+    },
+    {
+      "bid": "b095",
+      "kind": "text",
+      "section": "4 Related Work",
+      "page": 8,
+      "text": "In contrast, we investigate the effect of memorization within the mathematical reasoning context. Our methodology falls into the category of counterfactual tests (Zhang et al., 2023; Wu et al., 2023; Zheng et al., 2023; Xie et al., 2024), where we construct perturbed problems different from the existing ones to test the generalization of LLMs and examine memorization effects. Through extensive case studies, we find that LLMs can exhibit subtle forms of memorization beyond naive verbatim memorization."
+    },
+    {
+      "bid": "b096",
+      "kind": "text",
+      "section": "4 Related Work",
+      "page": 8,
+      "text": "Comparison with MATH$^2$ (Shah et al., 2024). Shah et al. (2024) created MATH$^2$ by combining random pairs of skills extracted from MATH (Hendrycks et al., 2021) to generate harder problems that require both skills to solve. Their benchmark is mathematically harder, but there are no natural “original problems” as references. Therefore, MATH$^2$ is not directly suitable for investigating the memorization effects of language models. In comparison, our MATH-P-Hard are modified directly from the problems in MATH so that the modified problems require harder skills to solve. MATH-P-Hard can serve as both a harder math benchmark and a testbed to investigate memorizations of LLMs."
+    },
+    {
+      "bid": "b097",
+      "kind": "heading",
+      "section": "5 Conclusion",
+      "page": 8,
+      "text": "Conclusion"
+    },
+    {
+      "bid": "b098",
+      "kind": "text",
+      "section": "5 Conclusion",
+      "page": 8,
+      "text": "In this work, we study the generalization of large language models' math reasoning abilities against hard perturbations of the problems. We modified 279 problems from the level-5 problems of the MATH dataset (Hendrycks et al., 2021) into MATH-P-Simple (used for control experiments) and MATH-P-Hard, via simple perturbations and hard perturbations, respectively. We found performance degradations of all models on MATH-P-Hard, and many of the errors can be traced to a new form of memorization, where the model memorizes the problem-solving techniques from the training set and blindly applies them without judging whether the modified settings are still suitable. Using the original unmodified problem and solution for in-context learning can deteriorate this issue. We expect the generalization against hard perturbations to be the next major bottleneck of LLMs' reasoning abilities and urge future work in this direction."
+    },
+    {
+      "bid": "b099",
+      "kind": "heading",
+      "section": "Acknowledgements",
+      "page": 9,
+      "text": "Acknowledgements"
+    },
+    {
+      "bid": "b100",
+      "kind": "text",
+      "section": "Acknowledgements",
+      "page": 9,
+      "text": "We acknowledge Professor Jonathan Cohen (Princeton) and Andrew Tomkins (Google) for the helpful feedback and discussion. Kaixuan Huang acknowledges the support of Google PhD Fellowship. Chi Jin acknowledges the support from the National Science Foundation NSF-OAC-2411299 and NSF-IIS-2239297. Mengdi Wang acknowledges support by NSF grants DMS-1953686, IIS-2107304, and ONR grant 1006977. The research is also supported by Princeton Language and Intelligence (PLI) Compute Cluster."
+    },
+    {
+      "bid": "b101",
+      "kind": "heading",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "text": "Version Information of the Models"
+    },
+    {
+      "bid": "b102",
+      "kind": "text",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "text": "We consider the following models in the paper."
+    },
+    {
+      "bid": "b103",
+      "kind": "text",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "text": "• long-CoT models: o1-preview, o1-mini (OpenAI, 2024), Gemini 2.0 flash thinking"
+    },
+    {
+      "bid": "b104",
+      "kind": "text",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "text": "• closed-source models: GPT-4o, GPT-4 Turbo (Achiam et al., 2023), Gemini 1.5 Pro, Gemini 2.0 flash (Team et al., 2024a), Claude 3.5 Sonnet, Claude 3 Opus (Anthropic, 2024);"
+    },
+    {
+      "bid": "b105",
+      "kind": "text",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "text": "• open-sourced general-purpose models: Llama 3.1 (Dubey et al., 2024), Gemma 2 (Team et al., 2024b), Phi-3.5 (Abdin et al., 2024);"
+    },
+    {
+      "bid": "b106",
+      "kind": "text",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "text": "• math-specific models: MetaMath (Yu et al., 2024), MAmmoTH2 (Yue et al., 2024), Deepseek-Math (Shao et al., 2024), Qwen2.5-Math (Yang et al., 2024), NuminaMath (Li et al., 2024a), Mathtral (Footnote: Mathtral https://mistral.ai/news/mathstral/)."
+    },
+    {
+      "bid": "b107",
+      "kind": "caption",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2: Version information of the models"
+    },
+    {
+      "bid": "b108",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = Gemini-2.0-flash-thinking-exp | Provider = Google DeepMind | Version/Link = 2024-12-19"
+    },
+    {
+      "bid": "b109",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = o1-preview | Provider = OpenAI | Version/Link = 2024-09-12"
+    },
+    {
+      "bid": "b110",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = o1-mini | Provider = OpenAI | Version/Link = 2024-09-12"
+    },
+    {
+      "bid": "b111",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = Gemini-2.0-flash-exp | Provider = Google DeepMind | Version/Link = 2024-12-11"
+    },
+    {
+      "bid": "b112",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = Gemini-1.5-pro | Provider = Google DeepMind | Version/Link = gemini-1.5-pro-002"
+    },
+    {
+      "bid": "b113",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = GPT-4o | Provider = OpenAI | Version/Link = 2024-08-06"
+    },
+    {
+      "bid": "b114",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = GPT-4-turbo | Provider = OpenAI | Version/Link = 2024-04-09"
+    },
+    {
+      "bid": "b115",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = Claude-3.5-sonnet | Provider = Anthropic | Version/Link = 2024-10-22"
+    },
+    {
+      "bid": "b116",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = Claude-3-opus | Provider = Anthropic | Version/Link = 2024-02-29"
+    },
+    {
+      "bid": "b117",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = Llama-3.1-8B-Instruct | Provider = Open-Sourced | Version/Link = https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct"
+    },
+    {
+      "bid": "b118",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = Gemma-2-9b-it | Provider = Open-Sourced | Version/Link = https://huggingface.co/google/gemma-2-9b-it"
+    },
+    {
+      "bid": "b119",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = Phi-3.5-mini-instruct | Provider = Open-Sourced | Version/Link = https://huggingface.co/microsoft/Phi-3.5-mini-instruct"
+    },
+    {
+      "bid": "b120",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = Deepseek-math-7b-rl | Provider = Open-Sourced | Version/Link = https://huggingface.co/deepseek-ai/deepseek-math-7b-rl"
+    },
+    {
+      "bid": "b121",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = Qwen2.5-Math-7B-Instruct | Provider = Open-Sourced | Version/Link = https://huggingface.co/Qwen/Qwen2.5-Math-7B-Instruct"
+    },
+    {
+      "bid": "b122",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = Mathstral-7b-v0.1 | Provider = Open-Sourced | Version/Link = https://huggingface.co/mistralai/Mathstral-7B-v0.1"
+    },
+    {
+      "bid": "b123",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = NuminaMath-7B-CoT | Provider = Open-Sourced | Version/Link = https://huggingface.co/AI-MO/NuminaMath-7B-CoT"
+    },
+    {
+      "bid": "b124",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = MetaMath-13B-V1.0 | Provider = Open-Sourced | Version/Link = https://huggingface.co/meta-math/MetaMath-13B-V1.0"
+    },
+    {
+      "bid": "b125",
+      "kind": "table",
+      "section": "A Version Information of the Models",
+      "page": 14,
+      "label": "Table 2",
+      "text": "Table 2 (Version information of the models) - row: Model = MAmmoTH2-8B | Provider = Open-Sourced | Version/Link = https://huggingface.co/TIGER-Lab/MAmmoTH2-8B"
+    },
+    {
+      "bid": "b126",
+      "kind": "heading",
+      "section": "B Benchmark Statistics",
+      "page": 14,
+      "text": "Benchmark Statistics"
+    },
+    {
+      "bid": "b127",
+      "kind": "caption",
+      "section": "B Benchmark Statistics",
+      "page": 14,
+      "label": "Table 3",
+      "text": "Table 3: Number of problems corresponding to different subjects."
+    },
+    {
+      "bid": "b128",
+      "kind": "table",
+      "section": "B Benchmark Statistics",
+      "page": 14,
+      "label": "Table 3",
+      "text": "Table 3 (Number of problems corresponding to different subjects.) - row: Subject = Prealgebra | Number (Percentage) = 35 (12.54 %)"
+    },
+    {
+      "bid": "b129",
+      "kind": "table",
+      "section": "B Benchmark Statistics",
+      "page": 14,
+      "label": "Table 3",
+      "text": "Table 3 (Number of problems corresponding to different subjects.) - row: Subject = Algebra | Number (Percentage) = 79 (28.32 %)"
+    },
+    {
+      "bid": "b130",
+      "kind": "table",
+      "section": "B Benchmark Statistics",
+      "page": 14,
+      "label": "Table 3",
+      "text": "Table 3 (Number of problems corresponding to different subjects.) - row: Subject = Number Theory | Number (Percentage) = 36 (12.90 %)"
+    },
+    {
+      "bid": "b131",
+      "kind": "table",
+      "section": "B Benchmark Statistics",
+      "page": 14,
+      "label": "Table 3",
+      "text": "Table 3 (Number of problems corresponding to different subjects.) - row: Subject = Counting & Probability | Number (Percentage) = 38 (13.62 %)"
+    },
+    {
+      "bid": "b132",
+      "kind": "table",
+      "section": "B Benchmark Statistics",
+      "page": 14,
+      "label": "Table 3",
+      "text": "Table 3 (Number of problems corresponding to different subjects.) - row: Subject = Geometry | Number (Percentage) = 21 (7.53 %)"
+    },
+    {
+      "bid": "b133",
+      "kind": "table",
+      "section": "B Benchmark Statistics",
+      "page": 14,
+      "label": "Table 3",
+      "text": "Table 3 (Number of problems corresponding to different subjects.) - row: Subject = Intermediate Algebra | Number (Percentage) = 48 (17.20 %)"
+    },
+    {
+      "bid": "b134",
+      "kind": "table",
+      "section": "B Benchmark Statistics",
+      "page": 14,
+      "label": "Table 3",
+      "text": "Table 3 (Number of problems corresponding to different subjects.) - row: Subject = Precalculus | Number (Percentage) = 22 (7.89 %)"
+    },
+    {
+      "bid": "b135",
+      "kind": "table",
+      "section": "B Benchmark Statistics",
+      "page": 14,
+      "label": "Table 3",
+      "text": "Table 3 (Number of problems corresponding to different subjects.) - row: Subject = **Total** | Number (Percentage) = 279"
+    },
+    {
+      "bid": "b136",
+      "kind": "heading",
+      "section": "C Additional Experimental Results",
+      "page": 15,
+      "text": "Additional Experimental Results"
+    },
+    {
+      "bid": "b137",
+      "kind": "heading",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "text": "Categorizing Model Responses Across Problem Variations"
+    },
+    {
+      "bid": "b138",
+      "kind": "text",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "text": "Recall that for each problem, we have a MATH-P-Simple modification which can be solved using the same method as the original problem, and a MATH-P-Hard modification which requires more difficult problem-solving skills. Therefore, there are 8 possible cases regarding the correctness of the model's responses to the three problems. Modulo the fluctuations of the model's correctness among the MATH-P-Simple variations, we can summarize the model's responses into the following 4 cases:"
+    },
+    {
+      "bid": "b139",
+      "kind": "text",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "text": "• Case I: at least one of the original problem and the MATH-P-Simple modification is solved correctly, and the MATH-P-Hard modification is also solved correctly."
+    },
+    {
+      "bid": "b140",
+      "kind": "text",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "text": "• Case II: both the original problem and the MATH-P-Simple modification are solved incorrectly, and the MATH-P-Hard modification is also solved incorrectly."
+    },
+    {
+      "bid": "b141",
+      "kind": "text",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "text": "• Case III: both the original problem and the MATH-P-Simple modification are solved incorrectly, but the MATH-P-Hard modification is solved correctly."
+    },
+    {
+      "bid": "b142",
+      "kind": "text",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "text": "• Case IV: at least one of the original problem and the MATH-P-Simple modification is solved correctly, but the MATH-P-Hard modification is solved incorrectly."
+    },
+    {
+      "bid": "b143",
+      "kind": "text",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "text": "For each of the models, we calculate the percentage of the responses in Table 4. As expected, stronger models have a higher percentage of Case I responses and a lower percentage of Case II responses. Interestingly, the percentages of Case III responses are small (less than 10%) but non-zero, where the models cannot solve the easier variants but can solve the hard variant correctly. After manual inspection, we found that this is due to the misalignment between the models' capabilities and the annotators' perception of the difficulties of math problems."
+    },
+    {
+      "bid": "b144",
+      "kind": "caption",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4: Number and percentage of the models' responses that belong to each of the four categories."
+    },
+    {
+      "bid": "b145",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = Gemini-2.0-flash-thinking-exp | Case I = 212 (75.99 %) | Case II = 5 (1.79 %) | Case III = 6 (2.15 %) | Case IV = 56 (20.07 %)"
+    },
+    {
+      "bid": "b146",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = o1-preview | Case I = 194 (69.53 %) | Case II = 10 (3.58 %) | Case III = 8 (2.87 %) | Case IV = 67 (24.01 %)"
+    },
+    {
+      "bid": "b147",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = o1-mini | Case I = 218 (78.14 %) | Case II = 4 (1.43 %) | Case III = 1 (0.36 %) | Case IV = 56 (20.07 %)"
+    },
+    {
+      "bid": "b148",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = Gemini-2.0-flash-exp | Case I = 176 (63.08 %) | Case II = 11 (3.94 %) | Case III = 11 (3.94 %) | Case IV = 81 (29.03 %)"
+    },
+    {
+      "bid": "b149",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = Gemini-1.5-pro | Case I = 145 (51.97 %) | Case II = 28 (10.04 %) | Case III = 13 (4.66 %) | Case IV = 93 (33.33 %)"
+    },
+    {
+      "bid": "b150",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = GPT-4o | Case I = 94 (33.69 %) | Case II = 56 (20.07 %) | Case III = 16 (5.73 %) | Case IV = 113 (40.50 %)"
+    },
+    {
+      "bid": "b151",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = GPT-4-turbo | Case I = 81 (29.03 %) | Case II = 72 (25.81 %) | Case III = 15 (5.38 %) | Case IV = 111 (39.78 %)"
+    },
+    {
+      "bid": "b152",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = Claude-3.5-Sonnet | Case I = 88 (31.54 %) | Case II = 56 (20.07 %) | Case III = 20 (7.17 %) | Case IV = 115 (41.22 %)"
+    },
+    {
+      "bid": "b153",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = Claude-3-Opus | Case I = 49 (17.56 %) | Case II = 99 (35.48 %) | Case III = 25 (8.96 %) | Case IV = 106 (37.99 %)"
+    },
+    {
+      "bid": "b154",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = Llama-3.1-8B-Instruct | Case I = 21 (7.53 %) | Case II = 137 (49.10 %) | Case III = 7 (2.51 %) | Case IV = 114 (40.86 %)"
+    },
+    {
+      "bid": "b155",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = Gemma-2-9b-it | Case I = 22 (7.89 %) | Case II = 164 (58.78 %) | Case III = 11 (3.94 %) | Case IV = 82 (29.39 %)"
+    },
+    {
+      "bid": "b156",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = Phi-3.5-mini-instruct | Case I = 22 (7.89 %) | Case II = 161 (57.71 %) | Case III = 18 (6.45 %) | Case IV = 78 (27.96 %)"
+    },
+    {
+      "bid": "b157",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = Deepseek-math-7b-rl | Case I = 25 (8.96 %) | Case II = 138 (49.46 %) | Case III = 13 (4.66 %) | Case IV = 103 (36.92 %)"
+    },
+    {
+      "bid": "b158",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = Qwen2.5-Math-7B-Instruct | Case I = 61 (21.86 %) | Case II = 70 (25.09 %) | Case III = 15 (5.38 %) | Case IV = 133 (47.67 %)"
+    },
+    {
+      "bid": "b159",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = Mathstral-7b-v0.1 | Case I = 28 (10.04 %) | Case II = 136 (48.75 %) | Case III = 13 (4.66 %) | Case IV = 102 (36.56 %)"
+    },
+    {
+      "bid": "b160",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = NuminaMath-7B-CoT | Case I = 39 (13.98 %) | Case II = 118 (42.29 %) | Case III = 9 (3.23 %) | Case IV = 113 (40.50 %)"
+    },
+    {
+      "bid": "b161",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = MetaMath-13B-V1.0 | Case I = 6 (2.15 %) | Case II = 199 (71.33 %) | Case III = 10 (3.58 %) | Case IV = 64 (22.94 %)"
+    },
+    {
+      "bid": "b162",
+      "kind": "table",
+      "section": "C.1 Categorizing Model Responses Across Problem Variations",
+      "page": 15,
+      "label": "Table 4",
+      "text": "Table 4 (Number and percentage of the models' responses that belong to each of the four categories.) - row: Model = MAmmoTH2-8B | Case I = 9 (3.23 %) | Case II = 201 (72.04 %) | Case III = 12 (4.30 %) | Case IV = 57 (20.43 %)"
+    },
+    {
+      "bid": "b163",
+      "kind": "heading",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 15,
+      "text": "Is Mode Collapse a Problem?"
+    },
+    {
+      "bid": "b164",
+      "kind": "text",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 15,
+      "text": "We provide Table 5 to support Section 3.3."
+    },
+    {
+      "bid": "b165",
+      "kind": "caption",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5: The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems."
+    },
+    {
+      "bid": "b166",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = Gemini-2.0-flash-thinking-exp | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 2 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 25 | MATH-P-Simple / Num. Errors / percentage = 8.00 | MATH-P-Simple / Normalized Edit Distance / min. = 0.553 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.611 | MATH-P-Simple / Normalized Edit Distance / max. = 0.668 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 10 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 61 | MATH-P-Hard / Num. Errors / percentage = 16.39 | MATH-P-Hard / Normalized Edit Distance / min. = 0.508 | MATH-P-Hard / Normalized Edit Distance / avg. = 0.679 | MATH-P-Hard / Normalized Edit Distance / max. = 0.976"
+    },
+    {
+      "bid": "b167",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = o1-preview | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 1 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 34 | MATH-P-Simple / Num. Errors / percentage = 2.94 | MATH-P-Simple / Normalized Edit Distance / min. = 0.652 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.652 | MATH-P-Simple / Normalized Edit Distance / max. = 0.652 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 5 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 77 | MATH-P-Hard / Num. Errors / percentage = 6.49 | MATH-P-Hard / Normalized Edit Distance / min. = 0.729 | MATH-P-Hard / Normalized Edit Distance / avg. = 1.07 | MATH-P-Hard / Normalized Edit Distance / max. = 1.89"
+    },
+    {
+      "bid": "b168",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = o1-mini | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 0 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 14 | MATH-P-Simple / Num. Errors / percentage = 0 | MATH-P-Simple / Normalized Edit Distance / min. = N/A | MATH-P-Simple / Normalized Edit Distance / avg. = N/A | MATH-P-Simple / Normalized Edit Distance / max. = N/A | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 9 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 60 | MATH-P-Hard / Num. Errors / percentage = 15.00 | MATH-P-Hard / Normalized Edit Distance / min. = 0.559 | MATH-P-Hard / Normalized Edit Distance / avg. = 14.7 | MATH-P-Hard / Normalized Edit Distance / max. = 126.0"
+    },
+    {
+      "bid": "b169",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = Gemini-2.0-flash-exp | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 4 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 48 | MATH-P-Simple / Num. Errors / percentage = 8.33 | MATH-P-Simple / Normalized Edit Distance / min. = 0.644 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.82 | MATH-P-Simple / Normalized Edit Distance / max. = 1.09 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 13 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 92 | MATH-P-Hard / Num. Errors / percentage = 14.13 | MATH-P-Hard / Normalized Edit Distance / min. = 0.546 | MATH-P-Hard / Normalized Edit Distance / avg. = 1.1 | MATH-P-Hard / Normalized Edit Distance / max. = 1.76"
+    },
+    {
+      "bid": "b170",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = Gemini-1.5-pro | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 5 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 63 | MATH-P-Simple / Num. Errors / percentage = 7.94 | MATH-P-Simple / Normalized Edit Distance / min. = 0.472 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.751 | MATH-P-Simple / Normalized Edit Distance / max. = 1.3 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 11 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 121 | MATH-P-Hard / Num. Errors / percentage = 9.09 | MATH-P-Hard / Normalized Edit Distance / min. = 0.257 | MATH-P-Hard / Normalized Edit Distance / avg. = 0.866 | MATH-P-Hard / Normalized Edit Distance / max. = 1.58"
+    },
+    {
+      "bid": "b171",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = GPT-4o | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 4 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 106 | MATH-P-Simple / Num. Errors / percentage = 3.77 | MATH-P-Simple / Normalized Edit Distance / min. = 0.709 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.773 | MATH-P-Simple / Normalized Edit Distance / max. = 0.937 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 14 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 169 | MATH-P-Hard / Num. Errors / percentage = 8.28 | MATH-P-Hard / Normalized Edit Distance / min. = 0.489 | MATH-P-Hard / Normalized Edit Distance / avg. = 0.777 | MATH-P-Hard / Normalized Edit Distance / max. = 1.2"
+    },
+    {
+      "bid": "b172",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = GPT-4-turbo | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 5 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 125 | MATH-P-Simple / Num. Errors / percentage = 4.00 | MATH-P-Simple / Normalized Edit Distance / min. = 0.621 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.74 | MATH-P-Simple / Normalized Edit Distance / max. = 0.855 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 17 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 183 | MATH-P-Hard / Num. Errors / percentage = 9.29 | MATH-P-Hard / Normalized Edit Distance / min. = 0.636 | MATH-P-Hard / Normalized Edit Distance / avg. = 0.932 | MATH-P-Hard / Normalized Edit Distance / max. = 1.61"
+    },
+    {
+      "bid": "b173",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = Claude-3.5-Sonnet | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 6 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 116 | MATH-P-Simple / Num. Errors / percentage = 5.17 | MATH-P-Simple / Normalized Edit Distance / min. = 0.509 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.729 | MATH-P-Simple / Normalized Edit Distance / max. = 0.83 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 13 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 171 | MATH-P-Hard / Num. Errors / percentage = 7.60 | MATH-P-Hard / Normalized Edit Distance / min. = 0.461 | MATH-P-Hard / Normalized Edit Distance / avg. = 0.741 | MATH-P-Hard / Normalized Edit Distance / max. = 1.92"
+    },
+    {
+      "bid": "b174",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = Claude-3-Opus | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 3 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 162 | MATH-P-Simple / Num. Errors / percentage = 1.85 | MATH-P-Simple / Normalized Edit Distance / min. = 0.355 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.485 | MATH-P-Simple / Normalized Edit Distance / max. = 0.614 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 15 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 205 | MATH-P-Hard / Num. Errors / percentage = 7.32 | MATH-P-Hard / Normalized Edit Distance / min. = 0.463 | MATH-P-Hard / Normalized Edit Distance / avg. = 0.841 | MATH-P-Hard / Normalized Edit Distance / max. = 1.54"
+    },
+    {
+      "bid": "b175",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = Llama-3.1-8B-Instruct | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 13 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 191 | MATH-P-Simple / Num. Errors / percentage = 6.81 | MATH-P-Simple / Normalized Edit Distance / min. = 0.595 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.901 | MATH-P-Simple / Normalized Edit Distance / max. = 1.99 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 18 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 251 | MATH-P-Hard / Num. Errors / percentage = 7.17 | MATH-P-Hard / Normalized Edit Distance / min. = 0.618 | MATH-P-Hard / Normalized Edit Distance / avg. = 0.946 | MATH-P-Hard / Normalized Edit Distance / max. = 2.7"
+    },
+    {
+      "bid": "b176",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = Gemma-2-9b-it | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 3 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 202 | MATH-P-Simple / Num. Errors / percentage = 1.49 | MATH-P-Simple / Normalized Edit Distance / min. = 0.361 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.506 | MATH-P-Simple / Normalized Edit Distance / max. = 0.716 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 7 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 246 | MATH-P-Hard / Num. Errors / percentage = 2.85 | MATH-P-Hard / Normalized Edit Distance / min. = 0 | MATH-P-Hard / Normalized Edit Distance / avg. = 0.662 | MATH-P-Hard / Normalized Edit Distance / max. = 1.08"
+    },
+    {
+      "bid": "b177",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = Phi-3.5-mini-instruct | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 8 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 199 | MATH-P-Simple / Num. Errors / percentage = 4.02 | MATH-P-Simple / Normalized Edit Distance / min. = 0.427 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.61 | MATH-P-Simple / Normalized Edit Distance / max. = 0.832 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 12 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 239 | MATH-P-Hard / Num. Errors / percentage = 5.02 | MATH-P-Hard / Normalized Edit Distance / min. = 0.289 | MATH-P-Hard / Normalized Edit Distance / avg. = 0.754 | MATH-P-Hard / Normalized Edit Distance / max. = 1.69"
+    },
+    {
+      "bid": "b178",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = Deepseek-math-7b-rl | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 9 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 186 | MATH-P-Simple / Num. Errors / percentage = 4.84 | MATH-P-Simple / Normalized Edit Distance / min. = 0.189 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.423 | MATH-P-Simple / Normalized Edit Distance / max. = 0.676 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 11 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 241 | MATH-P-Hard / Num. Errors / percentage = 4.56 | MATH-P-Hard / Normalized Edit Distance / min. = 0.121 | MATH-P-Hard / Normalized Edit Distance / avg. = 1.5 | MATH-P-Hard / Normalized Edit Distance / max. = 4.24"
+    },
+    {
+      "bid": "b179",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = Qwen2.5-Math-7B-Instruct | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 6 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 135 | MATH-P-Simple / Num. Errors / percentage = 4.44 | MATH-P-Simple / Normalized Edit Distance / min. = 0.376 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.591 | MATH-P-Simple / Normalized Edit Distance / max. = 0.813 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 10 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 203 | MATH-P-Hard / Num. Errors / percentage = 4.93 | MATH-P-Hard / Normalized Edit Distance / min. = 0.273 | MATH-P-Hard / Normalized Edit Distance / avg. = 1.01 | MATH-P-Hard / Normalized Edit Distance / max. = 4.91"
+    },
+    {
+      "bid": "b180",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = Mathstral-7b-v0.1 | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 11 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 178 | MATH-P-Simple / Num. Errors / percentage = 6.18 | MATH-P-Simple / Normalized Edit Distance / min. = 0.0989 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.645 | MATH-P-Simple / Normalized Edit Distance / max. = 0.964 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 13 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 238 | MATH-P-Hard / Num. Errors / percentage = 5.46 | MATH-P-Hard / Normalized Edit Distance / min. = 0.105 | MATH-P-Hard / Normalized Edit Distance / avg. = 0.586 | MATH-P-Hard / Normalized Edit Distance / max. = 0.984"
+    },
+    {
+      "bid": "b181",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = NuminaMath-7B-CoT | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 12 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 167 | MATH-P-Simple / Num. Errors / percentage = 7.19 | MATH-P-Simple / Normalized Edit Distance / min. = 0.241 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.743 | MATH-P-Simple / Normalized Edit Distance / max. = 1.62 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 14 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 231 | MATH-P-Hard / Num. Errors / percentage = 6.06 | MATH-P-Hard / Normalized Edit Distance / min. = 0.204 | MATH-P-Hard / Normalized Edit Distance / avg. = 1.04 | MATH-P-Hard / Normalized Edit Distance / max. = 2.22"
+    },
+    {
+      "bid": "b182",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = MetaMath-13B-V1.0 | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 13 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 258 | MATH-P-Simple / Num. Errors / percentage = 5.04 | MATH-P-Simple / Normalized Edit Distance / min. = 0.27 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.55 | MATH-P-Simple / Normalized Edit Distance / max. = 0.748 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 14 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 263 | MATH-P-Hard / Num. Errors / percentage = 5.32 | MATH-P-Hard / Normalized Edit Distance / min. = 0.509 | MATH-P-Hard / Normalized Edit Distance / avg. = 0.982 | MATH-P-Hard / Normalized Edit Distance / max. = 2.83"
+    },
+    {
+      "bid": "b183",
+      "kind": "table",
+      "section": "C.2 Is Mode Collapse a Problem?",
+      "page": 16,
+      "label": "Table 5",
+      "text": "Table 5 (The number of errors with answers that match the corresponding original answers. The edit distances are normalized by the length of the responses to the original problems.) - row: Model = MAmmoTH2-8B | MATH-P-Simple / Num. Errors / $n_{\\text{same}}$ = 5 | MATH-P-Simple / Num. Errors / $n_{\\text{total}}$ = 229 | MATH-P-Simple / Num. Errors / percentage = 2.18 | MATH-P-Simple / Normalized Edit Distance / min. = 0.00214 | MATH-P-Simple / Normalized Edit Distance / avg. = 0.666 | MATH-P-Simple / Normalized Edit Distance / max. = 1.25 | MATH-P-Hard / Num. Errors / $n_{\\text{same}}$ = 9 | MATH-P-Hard / Num. Errors / $n_{\\text{total}}$ = 258 | MATH-P-Hard / Num. Errors / percentage = 3.49 | MATH-P-Hard / Normalized Edit Distance / min. = 0.708 | MATH-P-Hard / Normalized Edit Distance / avg. = 0.822 | MATH-P-Hard / Normalized Edit Distance / max. = 1.04"
+    },
+    {
+      "bid": "b184",
+      "kind": "heading",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "text": "The Effect of In-Context Learning"
+    },
+    {
+      "bid": "b185",
+      "kind": "text",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "text": "In Table 6, we report the performance of in-context learning (ICL) with the corresponding original (unmodified) problem and solution as the in-context learning example. Furthermore, we decompose the influences on MATH-P-Hard into the ICL effect and the misleading effect in Table 7 and visualize the influences for representative models in Figure 8. Please refer to Section 3.4 for the full discussion."
+    },
+    {
+      "bid": "b186",
+      "kind": "caption",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6: Performance comparisons without and with the original problem and solution as the in-context learning example."
+    },
+    {
+      "bid": "b187",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Gemini-2.0-flash-thinking-exp | Original (0-shot) = 92.47 | MATH-P-Simple / zero-shot = 91.04 | MATH-P-Simple / ICL w. original = 94.62 | MATH-P-Hard / zero-shot = 78.14 | MATH-P-Hard / ICL w. original = 79.21"
+    },
+    {
+      "bid": "b188",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = o1-preview | Original (0-shot) = 87.81 | MATH-P-Simple / zero-shot = 87.81 | MATH-P-Simple / ICL w. original = 91.40 | MATH-P-Hard / zero-shot = 72.40 | MATH-P-Hard / ICL w. original = 74.19"
+    },
+    {
+      "bid": "b189",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = o1-mini | Original (0-shot) = 94.27 | MATH-P-Simple / zero-shot = 94.98 | MATH-P-Simple / ICL w. original = 94.98 | MATH-P-Hard / zero-shot = 78.49 | MATH-P-Hard / ICL w. original = 78.49"
+    },
+    {
+      "bid": "b190",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Gemini-2.0-flash-exp | Original (0-shot) = 88.17 | MATH-P-Simple / zero-shot = 82.80 | MATH-P-Simple / ICL w. original = 89.96 | MATH-P-Hard / zero-shot = 67.03 | MATH-P-Hard / ICL w. original = 67.38"
+    },
+    {
+      "bid": "b191",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Gemini-1.5-pro | Original (0-shot) = 77.78 | MATH-P-Simple / zero-shot = 77.42 | MATH-P-Simple / ICL w. original = 88.17 | MATH-P-Hard / zero-shot = 56.63 | MATH-P-Hard / ICL w. original = 60.57"
+    },
+    {
+      "bid": "b192",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = GPT-4o | Original (0-shot) = 67.03 | MATH-P-Simple / zero-shot = 62.01 | MATH-P-Simple / ICL w. original = 77.06 | MATH-P-Hard / zero-shot = 39.43 | MATH-P-Hard / ICL w. original = 43.01"
+    },
+    {
+      "bid": "b193",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = GPT-4-turbo | Original (0-shot) = 56.99 | MATH-P-Simple / zero-shot = 55.20 | MATH-P-Simple / ICL w. original = 69.89 | MATH-P-Hard / zero-shot = 34.41 | MATH-P-Hard / ICL w. original = 39.07"
+    },
+    {
+      "bid": "b194",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Claude-3.5-Sonnet | Original (0-shot) = 64.52 | MATH-P-Simple / zero-shot = 58.42 | MATH-P-Simple / ICL w. original = 83.15 | MATH-P-Hard / zero-shot = 38.71 | MATH-P-Hard / ICL w. original = 49.46"
+    },
+    {
+      "bid": "b195",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Claude-3-Opus | Original (0-shot) = 41.94 | MATH-P-Simple / zero-shot = 41.94 | MATH-P-Simple / ICL w. original = 68.10 | MATH-P-Hard / zero-shot = 26.52 | MATH-P-Hard / ICL w. original = 33.33"
+    },
+    {
+      "bid": "b196",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Llama-3.1-8B-Instruct | Original (0-shot) = 36.56 | MATH-P-Simple / zero-shot = 31.54 | MATH-P-Simple / ICL w. original = 36.56 | MATH-P-Hard / zero-shot = 10.04 | MATH-P-Hard / ICL w. original = 10.75"
+    },
+    {
+      "bid": "b197",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Gemma-2-9b-it | Original (0-shot) = 27.60 | MATH-P-Simple / zero-shot = 27.60 | MATH-P-Simple / ICL w. original = 42.65 | MATH-P-Hard / zero-shot = 11.83 | MATH-P-Hard / ICL w. original = 14.34"
+    },
+    {
+      "bid": "b198",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Phi-3.5-mini-instruct | Original (0-shot) = 26.16 | MATH-P-Simple / zero-shot = 28.67 | MATH-P-Simple / ICL w. original = 36.92 | MATH-P-Hard / zero-shot = 14.34 | MATH-P-Hard / ICL w. original = 14.34"
+    },
+    {
+      "bid": "b199",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Deepseek-math-7b-rl | Original (0-shot) = 37.28 | MATH-P-Simple / zero-shot = 33.33 | MATH-P-Simple / ICL w. original = 45.52 | MATH-P-Hard / zero-shot = 13.62 | MATH-P-Hard / ICL w. original = 15.41"
+    },
+    {
+      "bid": "b200",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Qwen2.5-Math-7B-Instruct | Original (0-shot) = 58.78 | MATH-P-Simple / zero-shot = 51.61 | MATH-P-Simple / ICL w. original = 56.99 | MATH-P-Hard / zero-shot = 27.24 | MATH-P-Hard / ICL w. original = 26.88"
+    },
+    {
+      "bid": "b201",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Mathstral-7b-v0.1 | Original (0-shot) = 36.56 | MATH-P-Simple / zero-shot = 36.20 | MATH-P-Simple / ICL w. original = 48.39 | MATH-P-Hard / zero-shot = 14.70 | MATH-P-Hard / ICL w. original = 16.49"
+    },
+    {
+      "bid": "b202",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = NuminaMath-7B-CoT | Original (0-shot) = 43.73 | MATH-P-Simple / zero-shot = 40.14 | MATH-P-Simple / ICL w. original = 47.31 | MATH-P-Hard / zero-shot = 17.20 | MATH-P-Hard / ICL w. original = 17.20"
+    },
+    {
+      "bid": "b203",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = MetaMath-13B-V1.0 | Original (0-shot) = 21.15 | MATH-P-Simple / zero-shot = 7.53 | MATH-P-Simple / ICL w. original = 11.11 | MATH-P-Hard / zero-shot = 5.73 | MATH-P-Hard / ICL w. original = 3.58"
+    },
+    {
+      "bid": "b204",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 17,
+      "label": "Table 6",
+      "text": "Table 6 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = MAmmoTH2-8B | Original (0-shot) = 12.90 | MATH-P-Simple / zero-shot = 17.92 | MATH-P-Simple / ICL w. original = 31.18 | MATH-P-Hard / zero-shot = 7.53 | MATH-P-Hard / ICL w. original = 5.73"
+    },
+    {
+      "bid": "b205",
+      "kind": "caption",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7: Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL."
+    },
+    {
+      "bid": "b206",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = Gemini-2.0-flash-thinking-exp | num. errors (zero-shot) = 61 (21.86 %) | num. errors (ICL w. original) = 58 (20.79 %) | $n(\\text{correct} \\to \\text{wrong})$ = 17 (29.31 %) | $n(\\text{wrong} \\to \\text{correct})$ = 20 (32.79 %)"
+    },
+    {
+      "bid": "b207",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = o1-preview | num. errors (zero-shot) = 77 (27.60 %) | num. errors (ICL w. original) = 72 (25.81 %) | $n(\\text{correct} \\to \\text{wrong})$ = 21 (29.17 %) | $n(\\text{wrong} \\to \\text{correct})$ = 26 (33.77 %)"
+    },
+    {
+      "bid": "b208",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = o1-mini | num. errors (zero-shot) = 60 (21.51 %) | num. errors (ICL w. original) = 60 (21.51 %) | $n(\\text{correct} \\to \\text{wrong})$ = 24 (40.00 %) | $n(\\text{wrong} \\to \\text{correct})$ = 24 (40.00 %)"
+    },
+    {
+      "bid": "b209",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = Gemini-2.0-flash-exp | num. errors (zero-shot) = 92 (32.97 %) | num. errors (ICL w. original) = 91 (32.62 %) | $n(\\text{correct} \\to \\text{wrong})$ = 30 (32.97 %) | $n(\\text{wrong} \\to \\text{correct})$ = 31 (33.70 %)"
+    },
+    {
+      "bid": "b210",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = Gemini-1.5-pro | num. errors (zero-shot) = 121 (43.37 %) | num. errors (ICL w. original) = 110 (39.43 %) | $n(\\text{correct} \\to \\text{wrong})$ = 27 (24.55 %) | $n(\\text{wrong} \\to \\text{correct})$ = 38 (31.40 %)"
+    },
+    {
+      "bid": "b211",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = GPT-4o | num. errors (zero-shot) = 169 (60.57 %) | num. errors (ICL w. original) = 159 (56.99 %) | $n(\\text{correct} \\to \\text{wrong})$ = 31 (19.50 %) | $n(\\text{wrong} \\to \\text{correct})$ = 41 (24.26 %)"
+    },
+    {
+      "bid": "b212",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = GPT-4-turbo | num. errors (zero-shot) = 183 (65.59 %) | num. errors (ICL w. original) = 170 (60.93 %) | $n(\\text{correct} \\to \\text{wrong})$ = 33 (19.41 %) | $n(\\text{wrong} \\to \\text{correct})$ = 46 (25.14 %)"
+    },
+    {
+      "bid": "b213",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = Claude-3.5-Sonnet | num. errors (zero-shot) = 171 (61.29 %) | num. errors (ICL w. original) = 141 (50.54 %) | $n(\\text{correct} \\to \\text{wrong})$ = 27 (19.15 %) | $n(\\text{wrong} \\to \\text{correct})$ = 57 (33.33 %)"
+    },
+    {
+      "bid": "b214",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = Claude-3-Opus | num. errors (zero-shot) = 205 (73.48 %) | num. errors (ICL w. original) = 186 (66.67 %) | $n(\\text{correct} \\to \\text{wrong})$ = 35 (18.82 %) | $n(\\text{wrong} \\to \\text{correct})$ = 54 (26.34 %)"
+    },
+    {
+      "bid": "b215",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = Llama-3.1-8B-Instruct | num. errors (zero-shot) = 251 (89.96 %) | num. errors (ICL w. original) = 249 (89.25 %) | $n(\\text{correct} \\to \\text{wrong})$ = 18 (7.23 %) | $n(\\text{wrong} \\to \\text{correct})$ = 20 (7.97 %)"
+    },
+    {
+      "bid": "b216",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = Gemma-2-9b-it | num. errors (zero-shot) = 246 (88.17 %) | num. errors (ICL w. original) = 239 (85.66 %) | $n(\\text{correct} \\to \\text{wrong})$ = 14 (5.86 %) | $n(\\text{wrong} \\to \\text{correct})$ = 21 (8.54 %)"
+    },
+    {
+      "bid": "b217",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = Phi-3.5-mini-instruct | num. errors (zero-shot) = 239 (85.66 %) | num. errors (ICL w. original) = 239 (85.66 %) | $n(\\text{correct} \\to \\text{wrong})$ = 17 (7.11 %) | $n(\\text{wrong} \\to \\text{correct})$ = 17 (7.11 %)"
+    },
+    {
+      "bid": "b218",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = Deepseek-math-7b-rl | num. errors (zero-shot) = 241 (86.38 %) | num. errors (ICL w. original) = 236 (84.59 %) | $n(\\text{correct} \\to \\text{wrong})$ = 19 (8.05 %) | $n(\\text{wrong} \\to \\text{correct})$ = 24 (9.96 %)"
+    },
+    {
+      "bid": "b219",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = Qwen2.5-Math-7B-Instruct | num. errors (zero-shot) = 203 (72.76 %) | num. errors (ICL w. original) = 204 (73.12 %) | $n(\\text{correct} \\to \\text{wrong})$ = 32 (15.69 %) | $n(\\text{wrong} \\to \\text{correct})$ = 31 (15.27 %)"
+    },
+    {
+      "bid": "b220",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = Mathstral-7b-v0.1 | num. errors (zero-shot) = 238 (85.30 %) | num. errors (ICL w. original) = 233 (83.51 %) | $n(\\text{correct} \\to \\text{wrong})$ = 19 (8.15 %) | $n(\\text{wrong} \\to \\text{correct})$ = 24 (10.08 %)"
+    },
+    {
+      "bid": "b221",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = NuminaMath-7B-CoT | num. errors (zero-shot) = 231 (82.80 %) | num. errors (ICL w. original) = 231 (82.80 %) | $n(\\text{correct} \\to \\text{wrong})$ = 23 (9.96 %) | $n(\\text{wrong} \\to \\text{correct})$ = 23 (9.96 %)"
+    },
+    {
+      "bid": "b222",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = MetaMath-13B-V1.0 | num. errors (zero-shot) = 263 (94.27 %) | num. errors (ICL w. original) = 269 (96.42 %) | $n(\\text{correct} \\to \\text{wrong})$ = 11 (4.09 %) | $n(\\text{wrong} \\to \\text{correct})$ = 5 (1.90 %)"
+    },
+    {
+      "bid": "b223",
+      "kind": "table",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Table 7",
+      "text": "Table 7 (Effects of in-context learning (ICL) with original example on MATH-P-Hard. The percentages of $n(\\text{correct} \\to \\text{wrong})$ are normalized by the number of errors with ICL, while the percentages of $n(\\text{wrong} \\to \\text{correct})$ are by the number of errors without ICL.) - row: Model = MAmmoTH2-8B | num. errors (zero-shot) = 258 (92.47 %) | num. errors (ICL w. original) = 263 (94.27 %) | $n(\\text{correct} \\to \\text{wrong})$ = 12 (4.56 %) | $n(\\text{wrong} \\to \\text{correct})$ = 7 (2.71 %)"
+    },
+    {
+      "bid": "b224",
+      "kind": "caption",
+      "section": "C.3 The Effect of In-Context Learning",
+      "page": 18,
+      "label": "Figure 8",
+      "text": "Figure 8: The error rates (%) of the models without and with the original problem and solution as the in-context learning (ICL) example. For MATH-P-Hard, we decompose the influences of in-context learning into ICL effect (the down arrow $ {\\boldsymbol{\\downarrow}}$), which reduces the error rates, and misleading effect (the up arrow $ {\\boldsymbol{\\uparrow}}$), which increases the error rates."
+    },
+    {
+      "bid": "b225",
+      "kind": "heading",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "text": "Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example"
+    },
+    {
+      "bid": "b226",
+      "kind": "text",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "text": "In Table 8, we compare (1) the performance of one-shot in-context learning with the corresponding original unmodified (problem, solution) with (2) the performance of ICL with a random problem and solution chosen from the same category as the query problem. We find that ICL with the original problem and solution consistently outperforms ICL with a random example except for only one case."
+    },
+    {
+      "bid": "b227",
+      "kind": "caption",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8: Performance comparisons without and with the original problem and solution as the in-context learning example."
+    },
+    {
+      "bid": "b228",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = o1-mini | MATH-P-Simple / ICL w. original = **94.98** | MATH-P-Simple / ICL (random) = 92.83 | MATH-P-Hard / ICL w. original = **78.49** | MATH-P-Hard / ICL (random) = 75.99"
+    },
+    {
+      "bid": "b229",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Gemini-1.5-pro | MATH-P-Simple / ICL w. original = **88.17** | MATH-P-Simple / ICL (random) = 75.99 | MATH-P-Hard / ICL w. original = **60.57** | MATH-P-Hard / ICL (random) = 51.97"
+    },
+    {
+      "bid": "b230",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = GPT-4o | MATH-P-Simple / ICL w. original = **77.06** | MATH-P-Simple / ICL (random) = 63.08 | MATH-P-Hard / ICL w. original = **43.01** | MATH-P-Hard / ICL (random) = 37.28"
+    },
+    {
+      "bid": "b231",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = GPT-4-turbo | MATH-P-Simple / ICL w. original = **69.89** | MATH-P-Simple / ICL (random) = 57.71 | MATH-P-Hard / ICL w. original = **39.07** | MATH-P-Hard / ICL (random) = 32.62"
+    },
+    {
+      "bid": "b232",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Claude-3.5-Sonnet | MATH-P-Simple / ICL w. original = **83.15** | MATH-P-Simple / ICL (random) = 62.37 | MATH-P-Hard / ICL w. original = **49.46** | MATH-P-Hard / ICL (random) = 40.86"
+    },
+    {
+      "bid": "b233",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Claude-3-Opus | MATH-P-Simple / ICL w. original = **68.10** | MATH-P-Simple / ICL (random) = 45.52 | MATH-P-Hard / ICL w. original = **33.33** | MATH-P-Hard / ICL (random) = 23.66"
+    },
+    {
+      "bid": "b234",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Llama-3.1-8B-Instruct | MATH-P-Simple / ICL w. original = **36.56** | MATH-P-Simple / ICL (random) = 28.32 | MATH-P-Hard / ICL w. original = **10.75** | MATH-P-Hard / ICL (random) = 6.45"
+    },
+    {
+      "bid": "b235",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Gemma-2-9b-it | MATH-P-Simple / ICL w. original = **42.65** | MATH-P-Simple / ICL (random) = 27.60 | MATH-P-Hard / ICL w. original = **14.34** | MATH-P-Hard / ICL (random) = 12.90"
+    },
+    {
+      "bid": "b236",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Phi-3.5-mini-instruct | MATH-P-Simple / ICL w. original = **36.92** | MATH-P-Simple / ICL (random) = 20.07 | MATH-P-Hard / ICL w. original = **14.34** | MATH-P-Hard / ICL (random) = 10.39"
+    },
+    {
+      "bid": "b237",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Deepseek-math-7b-rl | MATH-P-Simple / ICL w. original = **45.52** | MATH-P-Simple / ICL (random) = 34.41 | MATH-P-Hard / ICL w. original = **15.41** | MATH-P-Hard / ICL (random) = 13.26"
+    },
+    {
+      "bid": "b238",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Qwen2.5-Math-7B-Instruct | MATH-P-Simple / ICL w. original = **56.99** | MATH-P-Simple / ICL (random) = 55.20 | MATH-P-Hard / ICL w. original = **26.88** | MATH-P-Hard / ICL (random) = 26.16"
+    },
+    {
+      "bid": "b239",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = Mathstral-7b-v0.1 | MATH-P-Simple / ICL w. original = **48.39** | MATH-P-Simple / ICL (random) = 24.37 | MATH-P-Hard / ICL w. original = **16.49** | MATH-P-Hard / ICL (random) = 8.96"
+    },
+    {
+      "bid": "b240",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = NuminaMath-7B-CoT | MATH-P-Simple / ICL w. original = **47.31** | MATH-P-Simple / ICL (random) = 24.73 | MATH-P-Hard / ICL w. original = **17.20** | MATH-P-Hard / ICL (random) = 10.04"
+    },
+    {
+      "bid": "b241",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = MetaMath-13B-V1.0 | MATH-P-Simple / ICL w. original = **11.11** | MATH-P-Simple / ICL (random) = 8.60 | MATH-P-Hard / ICL w. original = 3.58 | MATH-P-Hard / ICL (random) = **5.38**"
+    },
+    {
+      "bid": "b242",
+      "kind": "table",
+      "section": "C.4 Ablation Study: In-Context Learning with the Original Example v.s. In-Context Learning with a Random Example",
+      "page": 19,
+      "label": "Table 8",
+      "text": "Table 8 (Performance comparisons without and with the original problem and solution as the in-context learning example.) - row: Model = MAmmoTH2-8B | MATH-P-Simple / ICL w. original = **31.18** | MATH-P-Simple / ICL (random) = 3.94 | MATH-P-Hard / ICL w. original = **5.73** | MATH-P-Hard / ICL (random) = 2.15"
+    },
+    {
+      "bid": "b243",
+      "kind": "heading",
+      "section": "C.5 Inference-time Scaling Behaviors",
+      "page": 19,
+      "text": "Inference-time Scaling Behaviors"
+    },
+    {
+      "bid": "b244",
+      "kind": "text",
+      "section": "C.5 Inference-time Scaling Behaviors",
+      "page": 19,
+      "text": "In this subsection, we investigate the inference-time scaling behaviors of LLMs on our benchmarks. We compute the pass@k metric following Chen et al. (2021). Specifically, for each problem, we generate $N$ solutions independently, and compute the pass@k metric via the following formula for each $1\\leq k\\leq N$: \\[ \\mathrm{pass@k} = \\mathbb{E}_{\\mathrm{problem}} \\left[ 1-\\frac{ { N-c \\choose k}}{ {N \\choose k} } \\right], \\text{ where } c \\text{ is the number of correct answers of the } n \\text{ runs}. \\] We also compute the performance of self-consistency (Wang et al., 2022), a.k.a., majority voting, where for each $k$, we randomly sample $k$ responses from the $N$ runs and get the majority-voted answer. We report the average and standard deviation among 5 random draws. We only evaluate three models: o1-mini, Llama-3.1-8B-Instruct, and Qwen2.5-Math-7B-Instruct. For Llama-3.1-8B-Instruct, and Qwen2.5-Math-7B-Instruct, we choose $N=64$, while for o1-mini we set $N=8$. The results are plotted in Figure 9."
+    },
+    {
+      "bid": "b245",
+      "kind": "caption",
+      "section": "C.5 Inference-time Scaling Behaviors",
+      "page": 19,
+      "label": "Figure 9",
+      "text": "Figure 9: The effect of scaling up inference-time compute. We report pass@k and self-consistency (SC) accuracies for different numbers of solutions $k$."
+    }
+  ]
+}
