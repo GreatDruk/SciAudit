@@ -252,3 +252,34 @@ Second line.}
     assert "Second line." in result.blocks[-1].text
     assert r"\ttfamily" not in result.blocks[-1].text
     assert not [message for message in result.warnings if "parse error" in message]
+
+
+@pytest.mark.parametrize("blank_line", ["", "\n"])
+def test_uncaptioned_graphics_preserve_adjacent_prose(
+    tmp_path: Path, blank_line: str
+) -> None:
+    source = r"""
+\begin{document}
+\begin{abstract}Study abstract.\end{abstract}
+\section{Analysis}
+The decrease was 25\%
+\begin{wrapfigure}{r}{0.1\textwidth}
+  \centering
+  \includegraphics[width=\linewidth]{chart.pdf}
+  \label{fig:chart}
+\end{wrapfigure}
+"""
+    following_text = "Next paragraph." if blank_line else "for the evaluated model."
+    (tmp_path / "main.tex").write_text(
+        source + blank_line + following_text + "\n" + r"\end{document}",
+        encoding="utf-8",
+    )
+    result = parse_latex_paper(tmp_path)
+    paragraphs = [b.text for b in result.blocks if b.kind == "text"]
+    expected = (
+        ["The decrease was 25%", "Next paragraph."]
+        if blank_line
+        else ["The decrease was 25% for the evaluated model."]
+    )
+    assert paragraphs == ["Study abstract.", *expected]
+    assert result.warnings == ["Figure without caption in section '1 Analysis'"]

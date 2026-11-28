@@ -322,6 +322,7 @@ def parse_latex_paper(src_dir: Path, main_tex: str = "main.tex") -> ParsedPaper:
                 "no .bbl found: citations rebuilt from .bib (author-year approximation)"
             )
     conv = TextConverter(labels, cites)
+    join_prose_around_empty_wraps(events, conv)
     titles = commands_with_argument(full, r"\\(?:icmltitle|title)(?![A-Za-z])")
     title = conv(titles[0][2].replace("\\\\", " ")) if titles else ""
     blocks: list[Block] = []
@@ -357,6 +358,27 @@ def parse_latex_paper(src_dir: Path, main_tex: str = "main.tex") -> ParsedPaper:
     if not blocks:
         raise PreparationError("No scientific content extracted from the source")
     return ParsedPaper(title, blocks, warnings + sorted(conv.warnings))
+
+
+def join_prose_around_empty_wraps(events: list[Event], conv: TextConverter) -> None:
+    for i in range(1, len(events) - 1):
+        event = events[i]
+        if event.type != "float" or event.payload["env"] != "wrapfigure":
+            continue
+        if conv.preprocess(event.payload["body"]).strip():
+            continue
+        before, after = events[i - 1], events[i + 1]
+        if before.type != "text" or after.type != "text":
+            continue
+        left, right = before.payload["latex"], after.payload["latex"]
+        if not left.strip() or not right.strip():
+            continue
+        paragraph_break = re.search(r"\n[ \t]*\n[ \t]*\Z", left) or re.match(
+            r"[ \t]*\n[ \t]*\n", right
+        )
+        separator = "\n\n" if paragraph_break else " "
+        after.payload["latex"] = left.rstrip() + separator + right.lstrip()
+        before.payload["latex"] = ""
 
 
 def restore_literals(text: str, verbatim: list[Verbatim]) -> str:
