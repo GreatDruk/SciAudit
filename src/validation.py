@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -133,3 +134,30 @@ class Schemas:
         for record in records:
             validate_schema(validator, record.data, record.location)
         return records
+
+
+def _validate_unique_ids(field: str, ids: Iterable[tuple[str, str]]) -> None:
+    seen: dict[str, str] = {}
+    for identifier, location in ids:
+        if identifier in seen:
+            raise DataValidationError(
+                f"{location}: duplicate {field} {identifier!r}; first at {seen[identifier]}"
+            )
+        seen[identifier] = location
+
+
+def validate_paper_ids(record: Record) -> None:
+    _validate_unique_ids(
+        "bid",
+        (
+            (block["bid"], f"{record.location} $.blocks[{i}].bid")
+            for i, block in enumerate(record.data["blocks"])
+        ),
+    )
+
+
+def validate_instance_ids(records: Iterable[Record]) -> None:
+    _validate_unique_ids(
+        "instance_id",
+        ((record.data["instance_id"], record.location) for record in records),
+    )
