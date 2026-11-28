@@ -9,7 +9,18 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import ValidationError
+
 JsonObject = dict[str, Any]
+
+SCHEMA_FILES = {
+    "paper": "paper",
+    "input": "claim_input",
+    "prediction": "prediction",
+    "annotation": "student_annotation",
+    "review": "review",
+}
 
 
 class DataValidationError(ValueError):
@@ -87,3 +98,38 @@ def read_records(path: Path, *, jsonl: bool) -> tuple[Record, ...]:
         _read_object(value, path, line)
         for line, value in enumerate(text.removesuffix("\n").split("\n"), 1)
     )
+
+
+def validate_schema(
+    validator: Draft202012Validator, data: JsonObject, location: str
+) -> None:
+    try:
+        validator.validate(data)
+    except ValidationError as exc:
+        raise DataValidationError(
+            f"{location}: {exc.json_path}: {exc.message}"
+        ) from exc
+
+
+class Schemas:
+    """Apply the teacher's schemas to the records in a single file."""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self._validators: dict[str, Draft202012Validator] = {}
+
+    def validator(self, kind: str) -> Draft202012Validator:
+        if kind not in self._validators:
+            name = SCHEMA_FILES[kind]
+            (schema,) = read_records(
+                self.directory / f"{name}.schema.json", jsonl=False
+            )
+            self._validators[kind] = Draft202012Validator(schema.data)
+        return self._validators[kind]
+
+    def read(self, kind: str, path: Path) -> tuple[Record, ...]:
+        validator = self.validator(kind)
+        records = read_records(path, jsonl=kind != "paper")
+        for record in records:
+            validate_schema(validator, record.data, record.location)
+        return records
