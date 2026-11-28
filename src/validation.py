@@ -190,3 +190,7 @@ def validate_references(
                 f"{record.location}: {field} contains unknown bid(s) for "
                 f"{instance_id!r}: {', '.join(unknown)}"
             )
+        if kind != "review" and record.data["verdict"] != "insufficient" and not cited:
+            raise DataValidationError(
+                f"{record.location}: {record.data['verdict']!r} requires non-empty {field}"
+            )
