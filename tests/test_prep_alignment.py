@@ -131,3 +131,21 @@ def test_printed_headings_exclude_repeated_content_outside_the_section() -> None
     ]
     matches = assign_pages(blocks, index)
     assert matches[1].page != 1
+
+
+def test_prose_continuation_with_one_trailing_line() -> None:
+    body = (
+        "Our main experiment includes several distinct configurations with identical "
+        "input preprocessing and a shared evaluation protocol across all reported runs. "
+        "The model applies a carefully documented numerical procedure to the full "
+        "dataset and compares each configuration against the same reference result."
+    )
+    tail = "This ensures comparisons across models remain interpretable."
+    index = PageIndex.from_pages(
+        [
+            page("Uniform comparisons across models are useful.", body),
+            page(tail, "2. Future work"),
+        ]
+    )
+    (match,) = assign_pages([Block("text", "Results", f"{body} {tail}")], index)
+    assert (match.page, match.continuation, match.method) == (1, 2, "continuation")

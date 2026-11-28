@@ -139,6 +139,7 @@ def locate_prose(
             edge_size = min(18, len(stream) // 3)
             start_edge = shingles(stream[:edge_size], 3)
             end_edge = shingles(stream[-edge_size:], 3)
+            terminal = shingles(stream[-7:], 3)
             # A paragraph that crosses the page boundary can have more text on
             # page N+1. Require positive evidence for both edges.
             for page in ranked[:3]:
@@ -149,13 +150,21 @@ def locate_prose(
                 boundary = overlap(end_edge, index.starts[page]) + overlap(
                     start_edge, index.ends[page - 1]
                 )
-                if (
+                # A single trailing line may leave most of the tail window on
+                # the first page. Its full ending still anchors the next page.
+                short_tail = (
+                    start_here >= 0.55
+                    and terminal <= index.starts[page]
+                    and not terminal <= index.grams[page - 1]
+                )
+                usual_tail = (
                     start_here >= 0.32
                     and tail_next >= 0.32
                     and (boundary >= 0.15 or start_here + tail_next >= 1.05)
                     and start_here >= overlap(start_edge, index.grams[page]) + 0.14
                     and tail_next >= overlap(end_edge, index.grams[page - 1]) + 0.14
-                ):
+                )
+                if short_tail or usual_tail:
                     first, method = page, "continuation"
                     break
         next_page = first + 1 if method == "continuation" else None
