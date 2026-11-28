@@ -1,0 +1,38 @@
+{
+  "d_gara": {
+    "revision": "2511.16590v1",
+    "source": {
+      "paper.pdf": "85da2b2722f3f1b59ca0c660b59b9323fcee8dc343634c3be6e4212c4cf3608c",
+      "source.tar.gz": "366808e6d9a20a062d3ddbbe773a2cf485ec7828509fc7ddcfd1b7cf738ee141",
+      "bibliography": "d776a91d986bc0e4b409509b2ea4ffa6940f412d946b7e7cde2f885b2fbb85e5"
+    },
+    "output": "ee11a58710c2d4d36a65f201881d3f3247901e2c7f4ddc07c9351b576f9f96d2"
+  },
+  "math_perturb": {
+    "revision": "2502.06453v2",
+    "source": {
+      "paper.pdf": "f4b50135c23c553e2b3985514deba1ffdcb9561b63cda3cd5cd38cfb514f2c08",
+      "source.tar.gz": "988a98f5f5f8cef2d0bd6c1da1e1f7b35445332e9b2a548e6233f699a945797d",
+      "bibliography": "4fc111a1263b51733a2ebb9bb0ba7a74cc6bc2848df62263970e7a322436d60b"
+    },
+    "output": "a181b03a7a266585bd5311c68cc0e4e665c2ef6596e55a4ae41733606b79d765"
+  },
+  "melon": {
+    "revision": "2502.05174v4",
+    "source": {
+      "paper.pdf": "a2c5c63db8019b73f786037d65ce618b8b2ace090fafd192d2eda50861b38baf",
+      "source.tar.gz": "f27dce11feff64d6a6cee0c8b0e0e1db35e8289151236020a601219e6235d837",
+      "bibliography": "4c929176caffd1b932847ec6a67f543171439711b39e0b1c729201d7526f9471"
+    },
+    "output": "8d99a602f34b6387b548de6f5222ecad5149ac2afc06751c1362b09158eed812"
+  },
+  "particle_transformer": {
+    "revision": "2202.03772v3",
+    "source": {
+      "paper.pdf": "c39a85bc64e950e5754ea1b692a59ffd0c13b540d1920cad5f8f000888c35a9b",
+      "source.tar.gz": "d14b700ef4083b9a2c34162dd94d30ef903736052f31c3159c0488c7d4be6cf1",
+      "bibliography": "7d94b2cfacb0ddf5a29848c226d87c4fc0fca2b5fdee91c2aacfc347d4257bbc"
+    },
+    "output": "111775eee013f1ce4012f6299eeb2780027825b918b30e4427fa41bba84c9a6c"
+  }
+}
