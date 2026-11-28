@@ -1,11 +1,14 @@
 import json
+import os
 import shutil
+import subprocess
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 import pytest
 
 from src.paper_loader import PaperLoader, bids_by_instance
+from src.validation import DataValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "data" / "examples"
@@ -160,3 +163,97 @@ def test_path_resolution_uses_project_root(
     (example,) = PaperLoader(project).load_inputs(path)
     assert example.claim.article_path == "data/SYNTH_P01.json"
     assert example.paper.paper_id == "SYNTH_P01"
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_article_path_cannot_escape_project(project: Path, absolute: bool) -> None:
+    outside = project.parent / "outside.json"
+    shutil.copyfile(EXAMPLES / "SYNTH_P01.json", outside)
+    article_path = str(outside) if absolute else "../outside.json"
+    path = write_inputs(
+        project / "escape.jsonl", input_record(article_path=article_path)
+    )
+    with pytest.raises(
+        DataValidationError, match=r"escape\.jsonl:1: article_path .* is outside"
+    ):
+        PaperLoader(project).load_inputs(path)
+
+
+def test_article_symlink_cannot_escape_project(project: Path) -> None:
+    outside = project.parent / "outside"
+    outside.mkdir()
+    shutil.copyfile(EXAMPLES / "SYNTH_P01.json", outside / "paper.json")
+    link = project / "linked"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if os.name != "nt":
+            pytest.skip(f"Creating symlinks is unavailable: {exc}")
+        # NTFS directory junctions are available without symlink privileges.
+        junction = subprocess.run(
+            ["cmd.exe", "/c", "mklink", "/J", str(link), str(outside)],
+            capture_output=True,
+        )
+        if junction.returncode:
+            pytest.skip("Creating symlinks and junctions is unavailable")
+    with pytest.raises(DataValidationError, match="is outside"):
+        PaperLoader(project).load_paper("linked/paper.json")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path syntax")
+@pytest.mark.parametrize(
+    "article_path", [r"C:paper.json", r"\paper.json", "data/NUL.json", "data/a:extra"]
+)
+def test_ambiguous_and_reserved_windows_paths(project: Path, article_path: str) -> None:
+    with pytest.raises(DataValidationError, match="invalid article_path"):
+        PaperLoader(project).load_paper(article_path)
+
+
+def test_missing_article_can_be_loaded_after_a_failed_attempt(project: Path) -> None:
+    loader = PaperLoader(project)
+    missing = project / "missing.json"
+    inputs = write_inputs(
+        project / "inputs.jsonl", input_record(article_path="missing.json")
+    )
+    with pytest.raises(
+        DataValidationError, match=r"inputs\.jsonl:1: .*missing\.json: cannot read"
+    ):
+        loader.load_inputs(inputs)
+    shutil.copyfile(EXAMPLES / "SYNTH_P01.json", missing)
+    assert loader.load_inputs(inputs)[0].paper.paper_id == "SYNTH_P01"
+
+
+def test_damaged_paper_preserves_both_file_locations(project: Path) -> None:
+    (project / "data" / "SYNTH_P01.json").write_text("{\n  !\n}\n", encoding="utf-8")
+    inputs = write_inputs(project / "inputs.jsonl", input_record())
+    with pytest.raises(
+        DataValidationError,
+        match=r"inputs\.jsonl:1: .*SYNTH_P01\.json:2:3: invalid JSON",
+    ):
+        PaperLoader(project).load_inputs(inputs)
+
+
+def test_repeated_bid_is_rejected_with_the_second_block_location(project: Path) -> None:
+    paper = project / "data" / "SYNTH_P01.json"
+    data = json.loads(paper.read_bytes())
+    data["blocks"][1]["bid"] = data["blocks"][0]["bid"]
+    paper.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(
+        DataValidationError, match=r"blocks\[1\]\.bid: duplicate bid 'b001'"
+    ):
+        PaperLoader(project).load_paper("data/SYNTH_P01.json")
+
+
+def test_duplicate_input_instance_and_paper_id_mismatch(project: Path) -> None:
+    path = project / "inputs.jsonl"
+    loader = PaperLoader(project)
+    write_inputs(path, input_record(), input_record())
+    with pytest.raises(
+        DataValidationError, match=r"inputs\.jsonl:2: duplicate instance_id"
+    ):
+        loader.load_inputs(path)
+    write_inputs(path, input_record(paper_id="OTHER"))
+    with pytest.raises(
+        DataValidationError, match=r"inputs\.jsonl:1: paper_id 'OTHER'.*'SYNTH_P01'"
+    ):
+        loader.load_inputs(path)
