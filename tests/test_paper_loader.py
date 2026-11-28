@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from src.paper_loader import PaperLoader, bids_by_instance
-from src.validation import DataValidationError
+from src.validation import DataValidationError, Record, validate_references
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "data" / "examples"
@@ -257,3 +257,50 @@ def test_duplicate_input_instance_and_paper_id_mismatch(project: Path) -> None:
         DataValidationError, match=r"inputs\.jsonl:1: paper_id 'OTHER'.*'SYNTH_P01'"
     ):
         loader.load_inputs(path)
+
+
+def test_evidence_uses_each_instances_path_even_for_the_same_paper_id(
+    project: Path,
+) -> None:
+    variant = project / "data" / "variant.json"
+    data = json.loads((project / "data" / "SYNTH_P01.json").read_bytes())
+    data["blocks"] = [data["blocks"][0], {**data["blocks"][2], "bid": "variant-result"}]
+    variant.write_text(json.dumps(data), encoding="utf-8")
+    path = write_inputs(
+        project / "instances.jsonl",
+        input_record(instance_id="base"),
+        input_record(instance_id="variant", article_path="data/variant.json"),
+    )
+    allowed = bids_by_instance(PaperLoader(project).load_inputs(path))
+    for instance in ("base", "variant"):
+        validate_references(
+            "prediction",
+            [
+                Record(
+                    "result:1",
+                    {
+                        "instance_id": instance,
+                        "verdict": "warranted",
+                        "predicted_eids": ["b001"],
+                    },
+                )
+            ],
+            allowed,
+        )
+    with pytest.raises(
+        DataValidationError, match=r"unknown bid\(s\) for 'variant': b003"
+    ):
+        validate_references(
+            "prediction",
+            [
+                Record(
+                    "result:2",
+                    {
+                        "instance_id": "variant",
+                        "verdict": "warranted",
+                        "predicted_eids": ["b003"],
+                    },
+                )
+            ],
+            allowed,
+        )
