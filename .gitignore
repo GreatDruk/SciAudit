@@ -15,3 +15,7 @@ logs/*.json
 logs/*.jsonl
 outputs/*.json
 outputs/*.jsonl
+# Paper preparation inputs and local diagnostics
+/data/raw/
+/data/papers/d_gara.json
+/logs/prep/

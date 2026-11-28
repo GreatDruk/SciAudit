@@ -1,0 +1,4 @@
+/data/papers/*.json text eol=lf
+/data/papers/papers.lock text eol=lf
+/data/submission/inputs.jsonl text eol=lf
+/data/submission/paper_sources.jsonl text eol=lf
