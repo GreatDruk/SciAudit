@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import MappingProxyType
+
+from .validation import (
+    DataValidationError,
+    Schemas,
+    validate_paper_ids,
+)
 
 
 @dataclass(frozen=True)
@@ -56,3 +64,63 @@ class Claim:
 class PaperInput:
     claim: Claim
     paper: Paper
+
+
+class PaperLoader:
+    def __init__(self, root: Path, schemas: Schemas | None = None) -> None:
+        self.root = root.resolve()
+        self.schemas = (
+            schemas if schemas is not None else Schemas(self.root / "schemas")
+        )
+        self._papers: dict[Path, Paper] = {}
+
+    def _resolve_article_path(self, article_path: str | Path) -> Path:
+        path = Path(article_path)
+        if path.anchor and not path.is_absolute():
+            raise DataValidationError(
+                f"invalid article_path {str(article_path)!r}: ambiguous root"
+            )
+        if os.name == "nt" and any(
+            Path(part).is_reserved() or ":" in part
+            for part in path.parts
+            if part != path.anchor
+        ):
+            raise DataValidationError(
+                f"invalid article_path {str(article_path)!r}: reserved path"
+            )
+        candidate = self.root / path
+        try:
+            # Reject absolute paths outside the root before resolving any
+            # filesystem links, including network paths on Windows.
+            if Path(os.path.abspath(candidate)).is_relative_to(self.root):
+                resolved = candidate.resolve()
+                if resolved.is_relative_to(self.root):
+                    return resolved
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise DataValidationError(
+                f"cannot resolve article_path {str(article_path)!r}: {exc}"
+            ) from exc
+        raise DataValidationError(
+            f"article_path {str(article_path)!r} is outside {self.root}"
+        )
+
+    def load_paper(self, article_path: str | Path) -> Paper:
+        """Load a paper inside the project, caching successful loads by resolved path."""
+        path = self._resolve_article_path(article_path)
+        if path not in self._papers:
+            (record,) = self.schemas.read("paper", path)
+            validate_paper_ids(record)
+            data = record.data
+            source = None
+            if "source" in data:
+                metadata = dict(data["source"])
+                if "authors" in metadata:
+                    metadata["authors"] = tuple(metadata["authors"])
+                source = PaperSource(**metadata)
+            self._papers[path] = Paper(
+                data["paper_id"],
+                data["title"],
+                tuple(Block(**block) for block in data["blocks"]),
+                source,
+            )
+        return self._papers[path]
