@@ -3,7 +3,30 @@ from pathlib import Path
 
 import pytest
 
-from src.validation import DataValidationError, read_records
+from src.validation import (
+    DataValidationError,
+    Schemas,
+    read_records,
+    validate_references,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "data" / "examples"
+EVIDENCE = {
+    "prediction": ("agent_raw.jsonl", "predicted_eids"),
+    "annotation": ("manual.jsonl", "supporting_eids"),
+    "review": ("reviews.jsonl", "suggested_eids"),
+}
+
+
+def example(kind: str, **updates: object) -> dict:
+    filename, _ = EVIDENCE[kind]
+    return {**json.loads((EXAMPLES / filename).read_bytes()), **updates}
+
+
+def write_record(path: Path, data: dict) -> Path:
+    path.write_text(json.dumps(data) + "\n", encoding="utf-8")
+    return path
 
 
 def test_jsonl_accepts_crlf_and_unicode_inside_strings(tmp_path: Path) -> None:
@@ -63,3 +86,55 @@ def test_multiline_paper_syntax_error_reports_its_line_and_column(
     path.write_bytes(b'{\n  "paper_id": @\n}')
     with pytest.raises(DataValidationError, match=r"paper\.json:2:15: invalid JSON"):
         read_records(path, jsonl=False)
+
+
+def test_teacher_integer_schema_accepts_an_integral_json_number(tmp_path: Path) -> None:
+    path = tmp_path / "paper.json"
+    path.write_text(
+        '{"paper_id":"sample","title":"Test","blocks":[{"bid":"b001","kind":"text",'
+        '"text":"Text","page":2.0}]}',
+        encoding="utf-8",
+    )
+    (record,) = Schemas(ROOT / "schemas").read("paper", path)
+    assert record.data["blocks"][0]["page"] == 2
+    assert type(record.data["blocks"][0]["page"]) is int
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("verdict", "abstain"),
+        ("verdict", "unwarranted"),
+        ("issue_tags", ["invented"]),
+        ("issue_tags", ["other", "other"]),
+        ("issue_tags", "other"),
+        ("confidence", -0.01),
+        ("confidence", 1.01),
+        ("confidence", True),
+        ("confidence", "0.5"),
+        ("predicted_eids", ["b003", "b003"]),
+        ("predicted_eids", [3]),
+    ],
+)
+def test_prediction_schema_reports_invalid_fields(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    path = write_record(
+        tmp_path / "output.jsonl", example("prediction", **{field: value})
+    )
+    with pytest.raises(DataValidationError, match=rf"output\.jsonl:1: \$\.{field}\b"):
+        Schemas(ROOT / "schemas").read("prediction", path)
+
+
+@pytest.mark.parametrize("confidence", ["1.00000000000000000000001", "-1e-400"])
+def test_confidence_ranges_do_not_round_invalid_values_into_bounds(
+    tmp_path: Path, confidence: str
+) -> None:
+    path = tmp_path / "output.jsonl"
+    data = example("prediction", confidence=None)
+    path.write_text(
+        json.dumps(data).replace('"confidence": null', f'"confidence": {confidence}'),
+        encoding="utf-8",
+    )
+    with pytest.raises(DataValidationError, match=r"\$\.confidence"):
+        Schemas(ROOT / "schemas").read("prediction", path)
