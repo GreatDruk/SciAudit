@@ -80,7 +80,8 @@ class Preparation:
         lock = self._read_lock()
         for paper in papers:
             source = cached_source(self.raw, paper)
-            self._protect(paper, lock, source)
+            frozen = lock.get(paper.paper_id)
+            self._protect(paper, frozen, source, allow_missing=True)
             with TemporaryDirectory(dir=self.raw, prefix=".build-") as temp:
                 directory = Path(temp)
                 unpack_source(
@@ -108,10 +109,8 @@ class Preparation:
             }
             self._validate_paper(paper, document)
             data = json_bytes(document)
-            if (
-                paper.paper_id in lock
-                and sha256(data) != lock[paper.paper_id]["output"]
-            ):
+            digest = sha256(data)
+            if frozen is not None and digest != frozen["output"]:
                 raise PreparationError(
                     f"{paper.paper_id}: build would change frozen blocks or bid"
                 )
@@ -122,12 +121,13 @@ class Preparation:
                 index,
                 parsed.warnings,
                 source,
-                sha256(data),
+                digest,
             )
             report_path = self.root / "logs" / "prep" / f"{paper.paper_id}_report.json"
             write_atomic(report_path, json_bytes(summary))
-            if paper.paper_id not in lock:
-                write_atomic(self.output(paper), data)
+            output = self.output(paper)
+            if frozen is None or not output.exists():
+                write_atomic(output, data)
             print(
                 f"{paper.paper_id}: {len(entries)} blocks, "
                 f"{summary['pdf_line_coverage']['coverage']:.1%} local PDF line coverage, "
@@ -136,9 +136,13 @@ class Preparation:
 
     def freeze(self, papers: tuple[Paper, ...]) -> None:
         lock = self._read_lock()
+        added = []
         for paper in papers:
             source = cached_source(self.raw, paper)
-            self._protect(paper, lock, source)
+            frozen = lock.get(paper.paper_id)
+            self._protect(paper, frozen, source)
+            if frozen is not None:
+                continue
             data = self.output(paper).read_bytes()
             self._validate_paper(paper, json.loads(data))
             expected = self.root / "logs" / "prep" / f"{paper.paper_id}_report.json"
@@ -154,8 +158,12 @@ class Preparation:
                 "source": source.fingerprints,
                 "output": sha256(data),
             }
-        write_atomic(self.lock, json_bytes(dict(sorted(lock.items()))))
-        print("Frozen: " + ", ".join(paper.paper_id for paper in papers))
+            added.append(paper.paper_id)
+        if added:
+            write_atomic(self.lock, json_bytes(dict(sorted(lock.items()))))
+            print("Frozen: " + ", ".join(added))
+        else:
+            print("Selected papers are already frozen and match their checksums.")
 
     def check(self, papers: tuple[Paper, ...], *, explicit: bool = False) -> None:
         lock = self._read_lock()
@@ -169,7 +177,7 @@ class Preparation:
         for paper in selected:
             if paper.paper_id not in lock:
                 raise PreparationError(f"{paper.paper_id}: paper is not frozen")
-            self._protect(paper, lock, cached_source(self.raw, paper))
+            self._protect(paper, lock[paper.paper_id], cached_source(self.raw, paper))
             self._validate_paper(paper, json.loads(self.output(paper).read_bytes()))
             print(f"{paper.paper_id}: frozen source and output checksums match")
 
@@ -192,14 +200,22 @@ class Preparation:
                 raise PreparationError(f"Invalid lock record for {paper_id}")
         return lock
 
-    def _protect(self, paper: Paper, lock: dict, source: SourceBundle) -> None:
-        if paper.paper_id not in lock:
+    def _protect(
+        self,
+        paper: Paper,
+        frozen: dict | None,
+        source: SourceBundle,
+        *,
+        allow_missing: bool = False,
+    ) -> None:
+        if frozen is None:
             return
-        entry = lock[paper.paper_id]
-        if source.fingerprints != entry["source"]:
+        if source.fingerprints != frozen["source"]:
             raise PreparationError(f"{paper.paper_id}: frozen source checksums changed")
         output = self.output(paper)
-        if not output.is_file() or sha256(output.read_bytes()) != entry["output"]:
+        if allow_missing and not output.exists() and not output.is_symlink():
+            return
+        if not output.is_file() or sha256(output.read_bytes()) != frozen["output"]:
             raise PreparationError(
                 f"{paper.paper_id}: frozen paper JSON is missing or changed"
             )

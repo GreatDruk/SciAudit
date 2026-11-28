@@ -9,12 +9,14 @@ from urllib.error import HTTPError
 import pymupdf
 import pytest
 
+from src.prep import pipeline
 from src.prep.pipeline import Preparation, operation_lock
 from src.prep.sources import (
     PAPERS,
     ArxivClient,
     Paper,
     PreparationError,
+    SourceBundle,
     cached_source,
     download_source,
     unpack_source,
@@ -133,9 +135,8 @@ def test_mismatched_revision_is_rejected(tmp_path: Path) -> None:
         download_source(tmp_path, PAPER, client)
 
 
-def test_build_determinism_and_freeze_protection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def prepared_paper(tmp_path: Path) -> Preparation:
     prep = Preparation(tmp_path)
     schemas = tmp_path / "schemas"
     schemas.mkdir()
@@ -143,31 +144,115 @@ def test_build_determinism_and_freeze_protection(
         Path(__file__).resolve().parents[1] / "schemas" / "paper.schema.json",
         schemas / "paper.schema.json",
     )
-    cached = download_source(prep.raw, PAPER, FixtureClient())
+    download_source(prep.raw, PAPER, FixtureClient())
     prep.build((PAPER,))
+    return prep
+
+
+def test_build_determinism_and_repeated_freeze(prepared_paper: Preparation) -> None:
+    prep = prepared_paper
     original = prep.output(PAPER).read_bytes()
     prep.build((PAPER,))
     assert original == prep.output(PAPER).read_bytes()
     blocks = json.loads(original)["blocks"]
     assert [(b["bid"], b["page"]) for b in blocks] == [("b001", 1)]
     prep.freeze((PAPER,))
+    lock = prep.lock.read_bytes()
+    lock_mtime = prep.lock.stat().st_mtime_ns
+    original_mtime = prep.output(PAPER).stat().st_mtime_ns
+    prep.build((PAPER,))
+    prep.freeze((PAPER,))
+    assert prep.lock.read_bytes() == lock
+    assert prep.lock.stat().st_mtime_ns == lock_mtime
+    assert prep.output(PAPER).read_bytes() == original
+    assert prep.output(PAPER).stat().st_mtime_ns == original_mtime
     prep.check((PAPER,))
 
-    prep.output(PAPER).write_bytes(original.replace(b"b001", b"b002"))
+
+def test_corrupt_frozen_json_is_never_overwritten(prepared_paper: Preparation) -> None:
+    prep = prepared_paper
+    prep.freeze((PAPER,))
+    lock = prep.lock.read_bytes()
+    corrupted = prep.output(PAPER).read_bytes().replace(b"b001", b"b002")
+    prep.output(PAPER).write_bytes(corrupted)
     for action in (prep.build, prep.freeze, prep.check):
         with pytest.raises(PreparationError, match="frozen paper JSON"):
             action((PAPER,))
-    prep.output(PAPER).write_bytes(original)
+    assert prep.output(PAPER).read_bytes() == corrupted
+    assert prep.lock.read_bytes() == lock
 
-    record = json.loads((cached.path / "checksums.json").read_bytes())
-    assert len(record["sha256"]["paper.pdf"]) == 64
-    from src.prep import pipeline
 
+def test_build_restores_missing_frozen_json(prepared_paper: Preparation) -> None:
+    prep = prepared_paper
+    prep.freeze((PAPER,))
+    lock = prep.lock.read_bytes()
+    output = prep.output(PAPER)
+    original = output.read_bytes()
+    output.unlink()
+    for action in (prep.check, prep.freeze):
+        with pytest.raises(PreparationError, match="frozen paper JSON"):
+            action((PAPER,))
+    prep.build((PAPER,))
+    assert output.read_bytes() == original
+    assert prep.lock.read_bytes() == lock
+    prep.check((PAPER,))
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_frozen_build_rejects_changed_result(
+    prepared_paper: Preparation,
+    monkeypatch: pytest.MonkeyPatch,
+    missing: bool,
+) -> None:
+    prep = prepared_paper
+    prep.freeze((PAPER,))
+    lock = prep.lock.read_bytes()
+    output = prep.output(PAPER)
+    original = output.read_bytes()
+    if missing:
+        output.unlink()
+    record = pipeline.block_record
+
+    def changed_block(
+        number: int, block: pipeline.Block, match: pipeline.PageMatch
+    ) -> dict:
+        return {
+            **record(number, block, match),
+            "text": "A valid but different extracted block.",
+        }
+
+    monkeypatch.setattr(pipeline, "block_record", changed_block)
+    with pytest.raises(
+        PreparationError, match="build would change frozen blocks or bid"
+    ):
+        prep.build((PAPER,))
+    assert prep.lock.read_bytes() == lock
+    if missing:
+        assert not output.exists()
+    else:
+        assert output.read_bytes() == original
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_frozen_build_checks_sources_before_parsing(
+    prepared_paper: Preparation,
+    monkeypatch: pytest.MonkeyPatch,
+    missing: bool,
+) -> None:
+    prep = prepared_paper
+    prep.freeze((PAPER,))
+    cached = cached_source(prep.raw, PAPER)
+    if missing:
+        prep.output(PAPER).unlink()
     changed_hashes = {**cached.hashes, "paper.pdf": "different"}
-    changed_source = pipeline.SourceBundle(cached.path, changed_hashes, cached.metadata)
+    changed_source = SourceBundle(cached.path, changed_hashes, cached.metadata)
     monkeypatch.setattr(pipeline, "cached_source", lambda *_: changed_source)
-    with pytest.raises(PreparationError, match="frozen source checksums changed"):
-        prep.check((PAPER,))
+    monkeypatch.setattr(
+        pipeline, "parse_latex_paper", lambda *_: pytest.fail("Parsed changed source")
+    )
+    for action in (prep.build, prep.freeze, prep.check):
+        with pytest.raises(PreparationError, match="frozen source checksums changed"):
+            action((PAPER,))
 
 
 def test_operation_lock_is_released(tmp_path: Path) -> None:
