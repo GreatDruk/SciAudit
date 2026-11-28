@@ -13,7 +13,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from jsonschema import Draft202012Validator
-from jsonschema.exceptions import ValidationError
+
+from src.validation import DataValidationError, validate_schema
 
 from .coverage import coverage, number_issues
 from .latex_blocks import Block, parse_latex_paper
@@ -223,12 +224,9 @@ class Preparation:
     def _validate_paper(self, paper: Paper, data: dict) -> None:
         schema = json.loads((self.root / "schemas" / "paper.schema.json").read_bytes())
         try:
-            Draft202012Validator(schema).validate(data)
-        except ValidationError as exc:
-            raise PreparationError(
-                f"{paper.paper_id}: invalid paper JSON at "
-                f"{exc.json_path}: {exc.message}"
-            ) from exc
+            validate_schema(Draft202012Validator(schema), data, paper.paper_id)
+        except DataValidationError as exc:
+            raise PreparationError(f"Invalid paper JSON: {exc}") from exc
         ids = [block["bid"] for block in data["blocks"]]
         if data["paper_id"] != paper.paper_id or ids != [
             f"b{i:03d}" for i in range(1, len(ids) + 1)
