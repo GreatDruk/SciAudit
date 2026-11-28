@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+from collections import Counter
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
@@ -304,3 +305,27 @@ def test_evidence_uses_each_instances_path_even_for_the_same_paper_id(
             ],
             allowed,
         )
+
+
+@pytest.mark.integration
+def test_loader_reads_all_frozen_papers_and_submission_claims() -> None:
+    expected = {"particle_transformer", "math_perturb", "melon", "d_gara"}
+    if not all(
+        (ROOT / "data" / "papers" / f"{paper_id}.json").is_file()
+        for paper_id in expected
+    ):
+        pytest.skip("Build the pinned paper JSONs before the real-corpus loader check")
+    examples = PaperLoader(ROOT).load_inputs(
+        ROOT / "data" / "submission" / "inputs.jsonl"
+    )
+    assert Counter(example.claim.paper_id for example in examples) == dict.fromkeys(
+        expected, 6
+    )
+    assert (
+        len({example.claim.instance_id for example in examples}) == len(examples) == 24
+    )
+    assert len({id(example.paper) for example in examples}) == 4
+    assert (
+        sum(len(paper.blocks) for paper in {example.paper for example in examples})
+        == 679
+    )
