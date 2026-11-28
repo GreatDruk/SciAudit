@@ -1,6 +1,6 @@
 # SciAudit Student — шаблон для разметки научных статей
 
-Этот репозиторий сохраняет структуру, JSON-схемы и синтетические примеры учебного шаблона. Реализован этап подготовки данных.
+Этот репозиторий сохраняет структуру, JSON-схемы и синтетические примеры учебного шаблона. Реализованы подготовка данных, загрузка статей и валидация.
 
 ## Задача
 
@@ -21,7 +21,7 @@
 - `reports/report.md`, `reports/contributions.md` — исследовательский отчёт и личный вклад участников.
 - `tests/` — собственные тесты команды.
 
-Интерфейсы разметки и оценки ниже описывают контракт для следующих этапов. Зависимости и тесты подготовки данных уже доступны.
+Интерфейсы разметки и оценки ниже описывают контракт для следующих этапов.
 
 ## Формат данных
 
@@ -49,13 +49,39 @@ python scripts/prepare_papers.py build
 
 После согласования качества используйте `python scripts/prepare_papers.py freeze` и `python scripts/prepare_papers.py check` для фиксации и проверки контрольных сумм. До согласования выполняйте `download` и `build`.
 
+## Загрузка и валидация данных
+
+```bash
+python scripts/validate.py --kind paper --path data/papers/particle_transformer.json
+python scripts/validate.py --kind input --path data/submission/inputs.jsonl
+python scripts/validate.py --kind prediction --path data/examples/agent_raw.jsonl --inputs data/examples/inputs.jsonl
+python scripts/validate.py --kind annotation --path data/examples/manual.jsonl --inputs data/examples/inputs.jsonl
+python scripts/validate.py --kind review --path data/examples/reviews.jsonl --inputs data/examples/inputs.jsonl
+```
+
+Для `prediction`, `annotation` и `review` передавайте соответствующий файл `--inputs`. Проверка охватывает JSON-схему, уникальность идентификаторов и ссылки на блоки конкретной версии статьи. Вердикты `warranted`, `overclaimed` и `contradicted` в predictions и annotations требуют evidence. В review предложенные ссылки проверяются, если они указаны. Пустой JSONL означает ноль записей. Пустые строки внутри JSONL считаются ошибкой.
+
+```python
+from pathlib import Path
+
+from src.paper_loader import PaperLoader
+
+root = Path.cwd()  # Use the project root here.
+loader = PaperLoader(root)
+(example,) = loader.load_inputs(root / "data/examples/inputs.jsonl")
+claim, paper = example.claim, example.paper
+print(claim.text)
+print(paper.get_block("b003").text)
+```
+
+`loader.load_paper(article_path)` загружает отдельную статью. `loader.load_paper_for(claim)` дополнительно сверяет `paper_id`. Кэш принадлежит экземпляру загрузчика и различает версии по разрешённому пути. `claim.source_location` хранится отдельно от текста утверждения.
+
 ## Ожидаемые команды запуска (реализуют студенты)
 
 ```bash
 python -m pip install -r requirements.txt
 python run.py --method baseline --input data/submission/inputs.jsonl --output data/submission/llm_raw.jsonl
 python run.py --method agent --input data/submission/inputs.jsonl --output data/submission/agent_raw.jsonl
-python scripts/validate.py --kind input --path data/submission/inputs.jsonl
 python scripts/check_submission.py --data-dir data/submission
 python scripts/score.py --gold data/submission/final_annotations.jsonl --pred data/submission/agent_raw.jsonl
 ```
