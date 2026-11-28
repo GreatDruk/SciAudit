@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -20,10 +22,36 @@ class Record:
     data: JsonObject
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> JsonObject:
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        obj[key] = value
+    return obj
+
+
+def _finite_number(literal: str) -> int | Decimal:
+    if not math.isfinite(float(literal)):
+        raise ValueError(f"non-finite JSON number {literal!r}")
+    try:
+        value = Decimal(literal)
+    except InvalidOperation as exc:
+        raise ValueError(f"unsupported JSON number {literal!r}") from exc
+    # Keep exact schema bounds and let the standard validator recognize 1.0
+    # as the mathematical integer 1.
+    return int(value) if value == value.to_integral_value() else value
+
+
 def _read_object(text: str, path: Path, line: int) -> Record:
     location = f"{path}:{line}"
     try:
-        data = json.loads(text)
+        data = json.loads(
+            text,
+            object_pairs_hook=_unique_object,
+            parse_constant=_finite_number,
+            parse_float=_finite_number,
+        )
     except json.JSONDecodeError as exc:
         raise DataValidationError(
             f"{path}:{line + exc.lineno - 1}:{exc.colno}: invalid JSON: {exc.msg}"
