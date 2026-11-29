@@ -127,6 +127,10 @@ python scripts/evaluate_retrieval.py --inputs data/submission/inputs.jsonl --gol
 python scripts/evaluate_retrieval.py --inputs data/submission/inputs.jsonl --gold data/submission/final_annotations.jsonl --cache-dir data/raw/hf/hub --split control --development-report outputs/retrieval-development.json
 ```
 
+### Человеческие исправления
+
+`src.evaluation.compare_corrections(raw, corrected)` принимает записи, прочитанные через `Schemas.read("prediction", ...)` и `Schemas.read("annotation", ...)`. Она считает изменения вердиктов и множеств evidence, количество добавленных и удалённых `bid` и долю ответов, в которых изменился хотя бы один из этих двух элементов. Для доли используются пары с общим `instance_id`. Непарные ID перечисляются отдельно. Среднее и медиана `human_minutes` берутся из всех переданных записей исправлений, где время записал человек.
+
 ## Ожидаемые команды запуска (реализуют студенты)
 
 ```bash
