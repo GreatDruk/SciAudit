@@ -1,5 +1,7 @@
 """Benchmark the fixed retrieval ablations against reviewed evidence IDs."""
 
+import argparse
+import json
 import math
 import sys
 from dataclasses import asdict
@@ -11,7 +13,7 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(ROOT))
 
 from src.evaluation import score_rankings, validate_final_gold  # noqa: E402
-from src.paper_loader import PaperInput, bids_by_instance  # noqa: E402
+from src.paper_loader import PaperInput, PaperLoader, bids_by_instance  # noqa: E402
 from src.retrieval import RetrievalConfig, Retriever  # noqa: E402
 from src.retrieval_dense import E5_MODEL, E5_REVISION  # noqa: E402
 from src.validation import (  # noqa: E402
@@ -147,3 +149,40 @@ def benchmark_configuration(
         },
         "by_cutoff": by_cutoff,
     }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--inputs", type=Path, required=True)
+    parser.add_argument("--gold", type=Path, required=True)
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--cache-dir", type=Path, help="Local Hugging Face Hub cache")
+    args = parser.parse_args()
+
+    loader = PaperLoader(ROOT)
+    try:
+        configs = configurations(args.device, args.cache_dir)
+        configuration = configuration_snapshot(configs)
+        examples = loader.load_inputs(args.inputs)
+        gold = loader.schemas.read("annotation", args.gold)
+        selected, evidence = select_cohort(examples, gold, "development")
+        report = {
+            "split": "development",
+            "configuration": configuration,
+            "paper_ids": sorted({example.paper.paper_id for example in selected}),
+            "instance_ids": list(evidence),
+            "results": {
+                name: benchmark_configuration(Retriever(config), selected, evidence)
+                for name, config in configs.items()
+            },
+        }
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"Retrieval evaluation failed: {exc}", file=sys.stderr)
+        return 1
+
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
