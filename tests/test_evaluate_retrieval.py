@@ -2,6 +2,7 @@ import json
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -126,3 +127,95 @@ def test_retrieval_cli_runs_all_ablations_on_teacher_examples(
         assert result["cold_indexing"]["sample_count"] == 1
         assert result["by_cutoff"]["20"]["precision"]["value"] == 0.05
         assert result["by_cutoff"]["20"]["complete_evidence_recall"]["value"] == 1
+
+
+def test_control_cli_requires_development_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "evaluate_retrieval",
+            "--gold",
+            "gold",
+            "--inputs",
+            "inputs",
+            "--split",
+            "control",
+        ],
+    )
+    with pytest.raises(SystemExit) as error:
+        benchmark.main()
+    assert error.value.code == 2
+
+
+def test_control_requires_unchanged_parameters_and_development_origin(
+    tmp_path: Path,
+) -> None:
+    snapshot = benchmark.configuration_snapshot(benchmark.configurations("cpu", None))
+    report = {"split": "development", "configuration": snapshot}
+    path = tmp_path / "development.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    benchmark.validate_development_report(path, snapshot)
+    with pytest.raises(DataValidationError, match="configuration differs"):
+        benchmark.validate_development_report(path, {**snapshot, "cutoffs": [1, 3]})
+    path.write_text(json.dumps({**report, "split": "control"}), encoding="utf-8")
+    with pytest.raises(
+        DataValidationError, match="expected a development benchmark report"
+    ):
+        benchmark.validate_development_report(path, snapshot)
+
+
+def test_control_cli_only_searches_control_inputs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    loader = PaperLoader(benchmark.ROOT)
+    (dev,) = loader.load_inputs(EXAMPLES / "inputs.jsonl")
+    (gold,) = loader.schemas.read("annotation", EXAMPLES / "final_annotations.jsonl")
+    control = PaperInput(
+        replace(dev.claim, paper_id="melon", instance_id="control"),
+        replace(dev.paper, paper_id="melon"),
+    )
+    monkeypatch.setattr(PaperLoader, "load_inputs", lambda self, path: (dev, control))
+    monkeypatch.setattr("src.retrieval.E5Encoder", LocalTestEncoder)
+    gold_path = tmp_path / "gold.jsonl"
+    gold_path.write_text(
+        json.dumps({**gold.data, "instance_id": "control"}) + "\n", encoding="utf-8"
+    )
+    report_path = tmp_path / "development.json"
+    report_path.write_text(
+        json.dumps(
+            {
+                "split": "development",
+                "configuration": benchmark.configuration_snapshot(
+                    benchmark.configurations("cpu", None)
+                ),
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "evaluate_retrieval",
+            "--gold",
+            str(gold_path),
+            "--inputs",
+            "inputs.jsonl",
+            "--split",
+            "control",
+            "--development-report",
+            str(report_path),
+        ],
+    )
+    assert benchmark.main() == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["split"] == "control"
+    assert report["paper_ids"] == ["melon"]
+    assert report["instance_ids"] == ["control"]
+    for result in report["results"].values():
+        assert [build["paper_id"] for build in result["cold_indexing"]["builds"]] == [
+            "melon"
+        ]
