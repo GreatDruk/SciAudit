@@ -4,6 +4,8 @@ import argparse
 import json
 import math
 import sys
+from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
@@ -109,16 +111,33 @@ def select_cohort(
     return selected, evidence
 
 
+def warm_timing(searches: Mapping[str, JsonObject]) -> JsonObject:
+    samples = [
+        item["warm_seconds"]
+        for item in searches.values()
+        if item["warm_seconds"] is not None
+    ]
+    total = math.fsum(samples)
+    return {
+        "sample_count": len(samples),
+        "total_seconds": total,
+        "mean_seconds": total / len(samples) if samples else None,
+        "unindexed_ids": [
+            i for i, item in searches.items() if item["warm_seconds"] is None
+        ],
+    }
+
+
 def benchmark_configuration(
     retriever: Retriever, examples: list[PaperInput], gold: dict[str, list[str]]
 ) -> JsonObject:
     """Fetch every cutoff separately and reuse the paper index between requests."""
-    rankings: dict[int, dict[str, tuple[str, ...]]] = {k: {} for k in CUTOFFS}
-    warm_seconds: dict[int, list[float]] = {k: [] for k in CUTOFFS}
-    unindexed_ids: dict[int, list[str]] = {k: [] for k in CUTOFFS}
+    searches: dict[int, dict[str, JsonObject]] = {k: {} for k in CUTOFFS}
+    groups: dict[str, dict[str, list[str]]] = defaultdict(dict)
     cold_indexes = []
     for example in examples:
         claim = example.claim
+        groups[claim.paper_id][claim.instance_id] = gold[claim.instance_id]
         for k in CUTOFFS:
             start = perf_counter()
             result = retriever.retrieve(example.paper, claim.text, top_k=k)
@@ -134,26 +153,35 @@ def benchmark_configuration(
                 start = perf_counter()
                 result = retriever.retrieve(example.paper, claim.text, top_k=k)
                 duration = perf_counter() - start
-            if result.cache_hit:
-                warm_seconds[k].append(duration)
-            else:
-                unindexed_ids[k].append(claim.instance_id)
-            rankings[k][claim.instance_id] = tuple(
-                candidate.block.bid for candidate in result.candidates
-            )
+            searches[k][claim.instance_id] = {
+                "paper_id": claim.paper_id,
+                "warm_seconds": duration if result.cache_hit else None,
+                "ranking": [
+                    {"rank": rank, "bid": candidate.block.bid, "score": candidate.score}
+                    for rank, candidate in enumerate(result.candidates, 1)
+                ],
+            }
 
     by_cutoff = {}
     for k in CUTOFFS:
-        samples = warm_seconds[k]
-        total = math.fsum(samples)
+        lookup = searches[k]
+        rankings = {
+            i: tuple(item["bid"] for item in result["ranking"])
+            for i, result in lookup.items()
+        }
+        scores = score_rankings(gold, rankings, k)
+        for instance_id, metrics in scores["per_instance"].items():
+            metrics.update(lookup[instance_id])
+        per_paper = {}
+        for paper_id, subset in groups.items():
+            aggregate = score_rankings(subset, {i: rankings[i] for i in subset}, k)
+            del aggregate["per_instance"]
+            aggregate["warm_retrieval"] = warm_timing({i: lookup[i] for i in subset})
+            per_paper[paper_id] = aggregate
         by_cutoff[str(k)] = {
-            **score_rankings(gold, rankings[k], k),
-            "warm_retrieval": {
-                "sample_count": len(samples),
-                "total_seconds": total,
-                "mean_seconds": total / len(samples) if samples else None,
-                "unindexed_ids": unindexed_ids[k],
-            },
+            **scores,
+            "per_paper": per_paper,
+            "warm_retrieval": warm_timing(lookup),
         }
     return {
         "cold_indexing": {
