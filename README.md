@@ -106,6 +106,27 @@ python scripts/score.py --gold data/submission/final_annotations.jsonl --pred da
 - При двух пустых наборах в полученном ответе evidence precision, recall и F1 равны 1. Если пуст только один набор, все три равны 0. Для полностью пустых объединённых наборов micro равно 1, если каждый gold имеет полученный ответ с пустым evidence, иначе 0.
 - Пропуск (`missing`) и явный технический отказ (`technical_failure`) дают ошибку вердикта, нулевые метрики evidence на уровне claim и отсутствие exact match. Они учитываются в accuracy и macro evidence. Для явных отказов передайте `--failures` с JSONL-записями вида `{"instance_id":"demo_01","reason":"timeout"}`. Дубликаты, ID вне gold и одновременное наличие prediction и отказа для одного ID прерывают оценку.
 
+### Retrieval и абляции
+
+До появления проверенной разметки запускайте оценку на синтетических примерах. Для dense и hybrid предварительно подготовьте локальный кэш E5.
+
+```bash
+python scripts/evaluate_retrieval.py --inputs data/examples/inputs.jsonl --gold data/examples/final_annotations.jsonl --cache-dir data/raw/hf/hub
+```
+
+Команда сравнивает BM25 (`metadata_weight=0`), Dense, Hybrid RRF, Hybrid + Scientific Reranking и Hybrid + Scientific Reranking + Structural Expansion. Запросом служит `claim.text`. Поиск запускается отдельно для каждого `k ∈ {1, 3, 5, 10, 20}`. Позиции и состав результатов expansion могут меняться с `k`.
+
+Для каждого claim с непустым gold и `h` релевантными блоками в выдаче `Precision@k = h/k`, `Recall@k = h/|G|`, `F1@k = 2h/(k+|G|)`. MRR@k - среднее обратных рангов первого попадания, с 0 для выдачи без попаданий. Complete Evidence Recall@k - доля claims, для которых найдены все `bid` из gold. Метрики усредняются по claims. Записи с пустым gold перечисляются отдельно и участвуют в замере времени. Когда gold evidence отсутствует у всех, ranking-метрики имеют значение `null`.
+
+Cold indexing измеряется при первом построении индекса для статьи в каждой конфигурации. Первый dense-индекс включает загрузку модели. Warm retrieval измеряется отдельно по обращению к готовому индексу для каждого `k` и включает обработку запроса, ранжирование и применимые дополнительные этапы. Индексы переиспользуются для одной статьи внутри каждой конфигурации.
+
+Development по умолчанию исключает MELON. После появления проверенной разметки выполните development, сохраните его JSON и зафиксируйте версию кода. Для отдельной контрольной оценки передайте development-отчёт. Команда проверит совпадение конфигураций, cutoffs и ревизии E5 и запустит поиск только для MELON.
+
+```bash
+python scripts/evaluate_retrieval.py --inputs data/submission/inputs.jsonl --gold data/submission/final_annotations.jsonl --cache-dir data/raw/hf/hub > outputs/retrieval-development.json
+python scripts/evaluate_retrieval.py --inputs data/submission/inputs.jsonl --gold data/submission/final_annotations.jsonl --cache-dir data/raw/hf/hub --split control --development-report outputs/retrieval-development.json
+```
+
 ## Ожидаемые команды запуска (реализуют студенты)
 
 ```bash
