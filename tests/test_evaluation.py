@@ -1,11 +1,16 @@
+from pathlib import Path
+
 import pytest
 
 from src.evaluation import (
+    compare_corrections,
     score_predictions,
     score_rankings,
     validate_final_gold,
 )
-from src.validation import DataValidationError, Record
+from src.validation import DataValidationError, Record, Schemas
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def annotation(instance_id: str, verdict: str, *bids: str, **fields: object) -> Record:
@@ -221,3 +226,55 @@ def test_rankings_reject_invalid_benchmark_outputs(
 ) -> None:
     with pytest.raises(DataValidationError, match=message):
         score_rankings({"a": ("a",)}, rankings, k=2)
+
+
+def test_human_corrections_compare_sets_and_real_minutes() -> None:
+    raw = [
+        prediction("a", "overclaimed", "1", "2"),
+        prediction("b", "warranted", "1", "2"),
+        prediction("c", "insufficient"),
+        prediction("no_review", "insufficient"),
+    ]
+    corrected = [
+        annotation(
+            "a", "warranted", "2", "3", "4", method="agent_corrected", human_minutes=1
+        ),
+        annotation(
+            "b", "warranted", "2", "1", method="agent_corrected", human_minutes=2
+        ),
+        annotation("c", "insufficient", "3", method="agent_corrected", human_minutes=3),
+        annotation(
+            "no_raw", "warranted", "4", method="agent_corrected", human_minutes=6
+        ),
+    ]
+    report = compare_corrections(raw, corrected)
+    assert report["changed_verdict_count"] == 1
+    assert report["changed_evidence_set_count"] == 2
+    assert report["added_evidence_id_count"] == 3
+    assert report["removed_evidence_id_count"] == 1
+    assert report["corrected_answer_fraction"] == {
+        "numerator": 2,
+        "denominator": 3,
+        "value": 2 / 3,
+    }
+    assert report["missing_corrected_ids"] == ["no_review"]
+    assert report["missing_raw_ids"] == ["no_raw"]
+    assert report["human_minutes"] == {"count": 4, "mean": 3, "median": 2.5}
+
+
+def test_human_corrections_without_pairs_are_undefined() -> None:
+    report = compare_corrections([prediction("a", "insufficient")], [])
+    assert report["corrected_answer_fraction"]["value"] is None
+    assert report["human_minutes"] == {"count": 0, "mean": None, "median": None}
+
+
+def test_teacher_human_corrections() -> None:
+    schemas = Schemas(ROOT / "schemas")
+    examples = ROOT / "data/examples"
+    report = compare_corrections(
+        schemas.read("prediction", examples / "agent_raw.jsonl"),
+        schemas.read("annotation", examples / "agent_corrected.jsonl"),
+    )
+    assert report["matched_count"] == 1
+    assert report["corrected_answer_fraction"]["value"] == 0
+    assert report["human_minutes"]["mean"] == 1
