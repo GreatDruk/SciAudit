@@ -1,8 +1,14 @@
 attrs==26.1.0
+huggingface-hub==0.36.0
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
+numpy==2.2.6
 pylatexenc==2.11
 PyMuPDF==1.27.2.2
 referencing==0.37.0
 rpds-py==2026.9.1
+safetensors==0.8.0
+tokenizers==0.22.2
+torch==2.9.1
+transformers==4.57.3
 typing-extensions==4.16.0
