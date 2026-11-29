@@ -259,3 +259,48 @@ def score_predictions(
         if papers is not None
         else [],
     }
+
+
+def score_rankings(
+    gold_evidence: Mapping[str, Collection[str]],
+    rankings: Mapping[str, Sequence[str]],
+    k: int,
+) -> JsonObject:
+    """Aggregate rankings fetched at this cutoff over evidence-bearing claims."""
+    if type(k) is not int or k < 1:
+        raise ValueError("k must be a positive integer")
+    if gold_evidence.keys() != rankings.keys():
+        raise DataValidationError("rankings and gold must have the same instance IDs")
+
+    precision, recall, f1, reciprocal_ranks = [], [], [], []
+    complete = 0
+    empty_gold_ids = []
+    for instance_id, evidence in gold_evidence.items():
+        ranking = rankings[instance_id]
+        if len(ranking) > k or len(set(ranking)) != len(ranking):
+            raise DataValidationError(
+                f"{instance_id}: expected up to {k} unique ranked bids"
+            )
+        expected = set(evidence)
+        if not expected:
+            empty_gold_ids.append(instance_id)
+            continue
+        positions = [rank for rank, bid in enumerate(ranking, 1) if bid in expected]
+        hits = len(positions)
+        precision.append(hits / k)
+        recall.append(hits / len(expected))
+        f1.append(2 * hits / (k + len(expected)))
+        reciprocal_ranks.append(1 / positions[0] if positions else 0.0)
+        complete += hits == len(expected)
+
+    count = len(precision)
+    return {
+        "instance_count": len(gold_evidence),
+        "evidence_instance_count": count,
+        "empty_gold_ids": sorted(empty_gold_ids),
+        "precision": _average(precision, count),
+        "recall": _average(recall, count),
+        "f1": _average(f1, count),
+        "mrr": _average(reciprocal_ranks, count),
+        "complete_evidence_recall": _ratio(complete, count, empty=None),
+    }
