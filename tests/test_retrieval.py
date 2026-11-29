@@ -138,3 +138,102 @@ def test_whitespace_changes_do_not_change_sparse_or_hybrid_order() -> None:
         assert [c.score for c in first.candidates] == pytest.approx(
             [c.score for c in second.candidates]
         )
+
+
+def test_reranking_preserves_context_matched_counterevidence() -> None:
+    paper = Paper(
+        "id",
+        "Example",
+        (
+            Block("unrelated", "table", "Other architecture F1 82% on Data-Y."),
+            Block("contrary", "text", "Net-X accuracy on Data-1 was 80%."),
+            Block("matching", "table", "Net-X accuracy on Data-1 was 82%."),
+        ),
+    )
+    config = RetrievalConfig(mode="hybrid", rerank=True)
+    result = Retriever(config, encoder=ConstantEncoder()).retrieve(
+        paper, "Net-X accuracy on Data-1 was 82%", top_k=2
+    )
+    assert [c.block.bid for c in result.candidates] == ["matching", "contrary"]
+    features = result.candidates[1].scientific
+    assert features is not None and features.number_overlap == 0
+    direct = Retriever(
+        replace(config, rerank=False), encoder=ConstantEncoder()
+    ).retrieve(paper, "Net-X")
+    assert all(c.scientific is None for c in direct.candidates)
+
+
+def test_expansion_can_add_caption_and_comparison_row_without_losing_the_seed() -> None:
+    paper = Paper(
+        "id",
+        "Example",
+        (
+            Block(
+                "caption",
+                "caption",
+                "Threshold setup and units.",
+                "Results",
+                label="Table 2",
+            ),
+            Block(
+                "seed",
+                "table",
+                "Net-X accuracy Data-1 was 82%.",
+                "Results",
+                label="Table 2",
+            ),
+            Block("baseline", "table", "Baseline was 79%.", "Results", label="Table 2"),
+            Block(
+                "extra", "table", "Auxiliary conditions.", "Results", label="Table 2"
+            ),
+            Block("wrong", "text", "This interprets Table 20.", "Results", page=2),
+        ),
+    )
+    retriever = Retriever(RetrievalConfig(mode="bm25", expand=True, metadata_weight=0))
+    result = retriever.retrieve(paper, "Net-X accuracy versus Data-1 on test", top_k=4)
+    by_id = {c.block.bid: c for c in result.candidates}
+    assert list(by_id) == ["seed", "caption", "baseline"]
+    assert by_id["seed"].expansion is None
+    assert by_id["caption"].expansion is not None
+    assert by_id["caption"].expansion.reason == "shared_label_caption"
+    assert by_id["baseline"].expansion is not None
+    assert by_id["baseline"].expansion.seed_bid == "seed"
+    assert by_id["baseline"].expansion.reason == "labeled_baseline_row"
+    assert len(retriever.retrieve(paper, "Net-X", top_k=1).candidates) == 1
+
+
+def test_expansion_respects_seed_and_budget_limits_and_preserves_direct_top() -> None:
+    paper = Paper(
+        "id",
+        "Example",
+        (
+            Block("best", "text", "latency latency latency", "Results", page=5),
+            Block("adjacent", "text", "Test setup.", "Results", page=5),
+            Block("unrelated", "text", "Something else.", "Introduction", page=5),
+            Block("second", "text", "latency", "Results", page=6),
+        ),
+    )
+    config = RetrievalConfig(
+        mode="bm25", expand=True, max_expansions=1, expansion_per_seed=1
+    )
+    result = Retriever(config).retrieve(paper, "latency", top_k=3)
+    assert [c.block.bid for c in result.candidates] == ["best", "second", "adjacent"]
+    assert sum(c.expansion is not None for c in result.candidates) == 1
+    assert result.candidates[-1].expansion is not None
+    assert result.candidates[-1].expansion.reason == "adjacent_prose"
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"b": -1},
+        {"k1": float("nan")},
+        {"subquery_share": 1},
+        {"rrf_constant": 0},
+        {"batch_size": 0},
+        {"device": "other"},
+    ],
+)
+def test_bad_configuration_is_rejected(params: dict) -> None:
+    with pytest.raises(ValueError):
+        RetrievalConfig(**params)
