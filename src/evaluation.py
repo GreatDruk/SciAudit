@@ -41,6 +41,27 @@ def _average(values: Iterable[float], count: int) -> Ratio:
     return _ratio(math.fsum(values), count, empty=None)
 
 
+def validate_final_gold(records: Collection[Record]) -> None:
+    """Require final annotations reviewed by a second person per the assignment."""
+    for record in records:
+        data = record.data
+        if data["method"] != "final":
+            raise DataValidationError(
+                f"{record.location}: gold must have method 'final'"
+            )
+        reviewer = data["reviewer_id"]
+        if (
+            not reviewer
+            or not reviewer.strip()
+            or reviewer.strip() == data["annotator_id"].strip()
+            or data["review_status"] not in {"agreed", "resolved"}
+        ):
+            raise DataValidationError(
+                f"{record.location}: gold requires a second reviewer and status "
+                "'agreed' or 'resolved'"
+            )
+
+
 def _index_outcomes(kind: str, records: Collection[Record]) -> dict[str, Record]:
     validate_instance_ids(records)
     field = EVIDENCE_FIELDS[kind]
