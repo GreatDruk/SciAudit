@@ -128,7 +128,9 @@ def data_provenance(
     }
 
 
-def validate_development_report(path: Path, configuration: JsonObject) -> None:
+def validate_development_report(
+    path: Path, configuration: JsonObject, version: JsonObject, data: JsonObject
+) -> None:
     (report,) = read_records(path, jsonl=False)
     if report.data.get("split") != "development":
         raise DataValidationError(f"{path}: expected a development benchmark report")
@@ -137,6 +139,20 @@ def validate_development_report(path: Path, configuration: JsonObject) -> None:
     if report.data.get("configuration") != expected:
         raise DataValidationError(
             f"{path}: control configuration differs from development"
+        )
+    code = report.data.get("code")
+    if (
+        not isinstance(code, dict)
+        or code.get("algorithm_sha256") != version["algorithm_sha256"]
+    ):
+        raise DataValidationError(f"{path}: control algorithm differs from development")
+    previous_data = report.data.get("data")
+    if (
+        not isinstance(previous_data, dict)
+        or previous_data.get("papers_lock_sha256") != data["papers_lock_sha256"]
+    ):
+        raise DataValidationError(
+            f"{path}: frozen corpus manifest differs from development"
         )
 
 
@@ -285,7 +301,9 @@ def main() -> int:
         version = code_version(ROOT)
         data = data_provenance(ROOT, args.inputs, args.gold, selected)
         if args.development_report is not None:
-            validate_development_report(args.development_report, configuration)
+            validate_development_report(
+                args.development_report, configuration, version, data
+            )
         report = {
             "split": args.split,
             "configuration": configuration,

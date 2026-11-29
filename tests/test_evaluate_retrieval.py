@@ -154,17 +154,39 @@ def test_control_requires_unchanged_parameters_and_development_origin(
     tmp_path: Path,
 ) -> None:
     snapshot = benchmark.configuration_snapshot(benchmark.configurations("cpu", None))
-    report = {"split": "development", "configuration": snapshot}
+    code = {"algorithm_sha256": "code", "git_commit": "old-commit"}
+    data = {"papers_lock_sha256": "corpus", "gold_sha256": "dev-gold"}
+    report = {
+        "split": "development",
+        "configuration": snapshot,
+        "code": code,
+        "data": data,
+    }
     path = tmp_path / "development.json"
     path.write_text(json.dumps(report), encoding="utf-8")
-    benchmark.validate_development_report(path, snapshot)
+    benchmark.validate_development_report(
+        path,
+        snapshot,
+        {**code, "git_commit": "new-commit"},
+        {**data, "gold_sha256": "control-gold"},
+    )
     with pytest.raises(DataValidationError, match="configuration differs"):
-        benchmark.validate_development_report(path, {**snapshot, "cutoffs": [1, 3]})
+        benchmark.validate_development_report(
+            path, {**snapshot, "cutoffs": [1, 3]}, code, data
+        )
+    with pytest.raises(DataValidationError, match="algorithm differs"):
+        benchmark.validate_development_report(
+            path, snapshot, {"algorithm_sha256": "changed"}, data
+        )
+    with pytest.raises(DataValidationError, match="corpus manifest differs"):
+        benchmark.validate_development_report(
+            path, snapshot, code, {"papers_lock_sha256": "changed"}
+        )
     path.write_text(json.dumps({**report, "split": "control"}), encoding="utf-8")
     with pytest.raises(
         DataValidationError, match="expected a development benchmark report"
     ):
-        benchmark.validate_development_report(path, snapshot)
+        benchmark.validate_development_report(path, snapshot, code, data)
 
 
 def test_control_cli_only_searches_control_inputs(
@@ -184,10 +206,18 @@ def test_control_cli_only_searches_control_inputs(
         json.dumps({**gold.data, "instance_id": "control"}) + "\n", encoding="utf-8"
     )
     report_path = tmp_path / "development.json"
+    data = benchmark.data_provenance(
+        benchmark.ROOT,
+        EXAMPLES / "inputs.jsonl",
+        EXAMPLES / "final_annotations.jsonl",
+        [dev],
+    )
     report_path.write_text(
         json.dumps(
             {
                 "split": "development",
+                "code": benchmark.code_version(benchmark.ROOT),
+                "data": data,
                 "configuration": benchmark.configuration_snapshot(
                     benchmark.configurations("cpu", None)
                 ),
@@ -215,6 +245,7 @@ def test_control_cli_only_searches_control_inputs(
     assert report["split"] == "control"
     assert report["paper_ids"] == ["melon"]
     assert report["instance_ids"] == ["control"]
+    assert report["data"]["gold_sha256"] != data["gold_sha256"]
     for result in report["results"].values():
         assert [build["paper_id"] for build in result["cold_indexing"]["builds"]] == [
             "melon"
