@@ -13,8 +13,25 @@ from src.evaluation import score_predictions, validate_final_gold  # noqa: E402
 from src.paper_loader import PaperLoader, bids_by_instance  # noqa: E402
 from src.validation import (  # noqa: E402
     DataValidationError,
+    read_records,
+    validate_instance_ids,
     validate_references,
 )
+
+
+def read_failures(path: Path) -> dict[str, str]:
+    """Read explicit technical failures without extending the prediction schema."""
+    records = read_records(path, jsonl=True)
+    for record in records:
+        if record.data.keys() != {"instance_id", "reason"} or any(
+            not isinstance(value, str) or not value.strip()
+            for value in record.data.values()
+        ):
+            raise DataValidationError(
+                f"{record.location}: expected non-empty instance_id and reason strings"
+            )
+    validate_instance_ids(records)
+    return {record.data["instance_id"]: record.data["reason"] for record in records}
 
 
 def main() -> int:
@@ -24,6 +41,7 @@ def main() -> int:
     parser.add_argument(
         "--inputs", type=Path, help="Check evidence IDs and group by paper"
     )
+    parser.add_argument("--failures", type=Path, help="JSONL of instance_id and reason")
     args = parser.parse_args()
 
     loader = PaperLoader(ROOT)
@@ -31,6 +49,7 @@ def main() -> int:
         gold = loader.schemas.read("annotation", args.gold)
         predictions = loader.schemas.read("prediction", args.pred)
         validate_final_gold(gold)
+        failures = read_failures(args.failures) if args.failures is not None else None
         papers = None
         if args.inputs is not None:
             examples = loader.load_inputs(args.inputs)
@@ -38,7 +57,7 @@ def main() -> int:
             validate_references("annotation", gold, bids)
             validate_references("prediction", predictions, bids)
             papers = {item.claim.instance_id: item.paper.paper_id for item in examples}
-        report = score_predictions(gold, predictions, papers=papers)
+        report = score_predictions(gold, predictions, papers=papers, failures=failures)
     except DataValidationError as exc:
         print(f"Scoring failed: {exc}", file=sys.stderr)
         return 1
