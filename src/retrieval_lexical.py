@@ -23,6 +23,14 @@ _TOKEN = re.compile(
     rf"|{_ATOM}(?:[-_/]{_ATOM}|\.\d+[^\W\d_]*|@{_ATOM})*"
 )
 _WRAPPED_HYPHEN = re.compile(r"(?<=\w)[\-‐‑‒–—−][ \t]*\n[ \t]*(?=\w)")
+_METRICS = frozenset(
+    "accuracy precision recall f1 fpr tpr auc auroc roc rej rejection "
+    "latency throughput loss error mse rmse mae bleu rouge asr rsr pass@k".split()
+)
+_STOPWORDS = frozenset(
+    "a an and are as at be by for from has have in is it of on "
+    "or that the to was were with".split()
+)
 _TEX_GREEK = {
     "alpha": "α",
     "beta": "β",
@@ -159,3 +167,62 @@ class BM25Index:
             heading = sum(self.idf[term] for term in terms if term in metadata)
             scores.append(body + self.metadata_weight * heading)
         return tuple(scores)
+
+
+@dataclass(frozen=True)
+class ScientificFeatures:
+    context_overlap: float
+    entity_overlap: float
+    metric_overlap: float
+    number_overlap: float
+    number_bonus_eligible: bool
+    table_context: bool
+
+    @property
+    def value(self) -> float:
+        return (
+            0.55 * self.context_overlap
+            + 0.20 * self.entity_overlap
+            + 0.15 * self.metric_overlap
+            + 0.07 * self.number_overlap * self.number_bonus_eligible
+            + 0.03 * self.table_context
+        )
+
+
+def scientific_features(
+    query: LexicalTerms,
+    document: LexicalTerms,
+    kind: str,
+    idf: dict[str, float],
+    *,
+    context_threshold: float,
+) -> ScientificFeatures:
+    query_terms = set(query.tokens) - query.numbers - _STOPWORDS
+    document_terms = set(document.tokens) - document.numbers
+    overlap = query_terms & document_terms
+    weights = {term: idf.get(term, 1.0) for term in sorted(query_terms)}
+    context = math.fsum(weights[term] for term in sorted(overlap)) / (
+        math.fsum(weights.values()) or 1
+    )
+    metrics = query_terms & _METRICS
+    entities = {
+        term
+        for term in query_terms - metrics
+        if any(character.isdigit() for character in term)
+        or any(c in term for c in "-_/")
+    }
+    metric_overlap = len(metrics & overlap) / (len(metrics) or 1)
+    entity_overlap = len(entities & overlap) / (len(entities) or 1)
+    contextual = (
+        context >= context_threshold
+        and len(overlap) >= 2
+        and bool(metric_overlap or entity_overlap)
+    )
+    return ScientificFeatures(
+        context,
+        entity_overlap,
+        metric_overlap,
+        len(query.numbers & document.numbers) / (len(query.numbers) or 1),
+        contextual,
+        kind == "table" and contextual,
+    )
