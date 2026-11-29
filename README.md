@@ -120,16 +120,20 @@ python scripts/evaluate_retrieval.py --inputs data/examples/inputs.jsonl --gold 
 
 Cold indexing измеряется при первом построении индекса для статьи в каждой конфигурации. Первый dense-индекс включает загрузку модели. Warm retrieval измеряется отдельно по обращению к готовому индексу для каждого `k` и включает обработку запроса, ранжирование и применимые дополнительные этапы. Индексы переиспользуются для одной статьи внутри каждой конфигурации.
 
-Development по умолчанию исключает MELON. После появления проверенной разметки выполните development, сохраните его JSON и зафиксируйте версию кода. Для отдельной контрольной оценки передайте development-отчёт. Команда проверит совпадение конфигураций, cutoffs и ревизии E5 и запустит поиск только для MELON.
+Development по умолчанию исключает MELON. Отчёт содержит метрики по статьям и по claims, порядок `bid`, оценки кандидатов и время для каждого cutoff. Отчёт также сохраняет Git-коммит, отпечаток файлов алгоритма, SHA-256 входных файлов и использованных статей, хеш `papers.lock` и ревизию E5. Для отдельной контрольной оценки передайте development-отчёт. Команда сверит алгоритм, конфигурацию и `papers.lock`. Gold и inputs у двух выборок могут различаться.
 
 ```bash
-python scripts/evaluate_retrieval.py --inputs data/submission/inputs.jsonl --gold data/submission/final_annotations.jsonl --cache-dir data/raw/hf/hub > outputs/retrieval-development.json
+python scripts/evaluate_retrieval.py --inputs data/submission/inputs.jsonl --gold data/submission/final_annotations.jsonl --cache-dir data/raw/hf/hub --output outputs/retrieval-development.json
 python scripts/evaluate_retrieval.py --inputs data/submission/inputs.jsonl --gold data/submission/final_annotations.jsonl --cache-dir data/raw/hf/hub --split control --development-report outputs/retrieval-development.json
 ```
 
 ### Человеческие исправления
 
-`src.evaluation.compare_corrections(raw, corrected)` принимает записи, прочитанные через `Schemas.read("prediction", ...)` и `Schemas.read("annotation", ...)`. Она считает изменения вердиктов и множеств evidence, количество добавленных и удалённых `bid` и долю ответов, в которых изменился хотя бы один из этих двух элементов. Для доли используются пары с общим `instance_id`. Непарные ID перечисляются отдельно. Среднее и медиана `human_minutes` берутся из всех переданных записей исправлений, где время записал человек.
+```bash
+python scripts/compare_corrections.py --raw data/examples/agent_raw.jsonl --corrected data/examples/agent_corrected.jsonl --inputs data/examples/inputs.jsonl
+```
+
+CLI использует `src.evaluation.compare_corrections`. Доля исправленных ответов учитывает изменения вердикта или множества evidence. Изменения rationale показаны отдельно, различия только в пробельных символах игнорируются. Для долей используются пары с общим `instance_id`. Непарные ID перечисляются отдельно. Среднее и медиана `human_minutes` берутся из переданных записей исправлений.
 
 ## Ожидаемые команды запуска (реализуют студенты)
 
