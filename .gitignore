@@ -11,11 +11,11 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 # Local runtime logs and generated predictions (keep folder via .gitkeep)
-logs/*.json
-logs/*.jsonl
-outputs/*.json
-outputs/*.jsonl
+/logs/**
+/outputs/**
+!/logs/.gitkeep
+!/outputs/.gitkeep
+/data/.annotation/
 # Paper preparation inputs and local diagnostics
 /data/raw/
 /data/papers/d_gara.json
-/logs/prep/
