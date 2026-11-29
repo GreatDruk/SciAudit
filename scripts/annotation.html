@@ -1,0 +1,609 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SciAudit · Разметка</title>
+<style>
+  :root { color-scheme: light; --ink:#343927; --pine:#3f4d2b; --olive:#7c8551; --line:#9c9b79; --sand:#e6ddc2; --paper:#f8f2e9; --muted:#555b42; font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; color:var(--ink); background:var(--paper); }
+  h1,h2,p { margin:0; }
+  h1 { font-size:19px; }
+  h2 { font-size:15px; }
+  .masthead { padding:10px 16px; color:white; background:var(--pine); display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
+  .masthead label { color:white; }
+  .masthead input,.masthead select { color:var(--ink); }
+  .masthead .progress { margin-left:auto; }
+  label { display:inline-flex; align-items:center; gap:6px; }
+  .field { display:grid; gap:4px; align-content:start; }
+  button,input,select,textarea { font:inherit; color:inherit; }
+  input:not([type=checkbox]),select,textarea { min-width:0; background:white; border:1px solid var(--line); border-radius:3px; padding:5px 7px; }
+  input[type=checkbox] { accent-color:var(--pine); }
+  button,.button { background:white; border:1px solid var(--line); border-radius:3px; padding:5px 9px; color:var(--pine); cursor:pointer; text-decoration:none; white-space:nowrap; }
+  button:hover,.button:hover { background:var(--sand); }
+  :focus-visible { outline:2px solid var(--olive); outline-offset:2px; }
+  button:disabled { opacity:.55; cursor:default; }
+  .primary { background:var(--pine); color:white; border-color:var(--pine); }
+  .primary:hover { background:#505f37; }
+  #workspace { display:grid; grid-template-columns:minmax(340px,43%) minmax(430px,1fr); gap:10px; padding:10px; height:calc(100dvh - 55px); min-height:620px; }
+  .pane { min-width:0; min-height:0; background:white; border:1px solid var(--line); }
+  .left { display:flex; flex-direction:column; }
+  .right { display:flex; flex-direction:column; }
+  .toolbar,.actions,.chips { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .toolbar { padding:8px 10px; border-bottom:1px solid var(--line); }
+  .toolbar h2 { margin-right:auto; }
+  .toolbar input { width:64px; }
+  .pdf { flex:1; width:100%; min-height:300px; border:0; }
+  .pdf-pages { min-height:0; flex:1; overflow:auto; background:var(--sand); padding:8px; }
+  .pdf-pages figure { margin:0 0 8px; }
+  .pdf-pages figcaption { padding:2px 0; font-size:12px; color:var(--muted); }
+  .pdf-pages img { display:block; width:100%; height:auto; background:white; }
+  .pdf-help { padding:14px; }
+  .pdf-help input { max-width:100%; margin-top:8px; }
+  .claim,.form { padding:9px 12px; }
+  .claim { border-bottom:1px solid var(--line); }
+  .selectors { display:grid; grid-template-columns:minmax(0,3fr) minmax(115px,1fr); gap:8px; }
+  #claim-en { font-weight:600; margin-top:7px; }
+  #claim-ru { color:var(--muted); font-size:13px; margin-top:3px; }
+  .muted,small,summary { color:var(--muted); }
+  details { margin-top:4px; }
+  summary { cursor:pointer; }
+  .filters { padding:7px 12px; border-bottom:1px solid var(--line); }
+  .filter-row { display:grid; grid-template-columns:minmax(100px,1fr) minmax(65px,90px) minmax(105px,1fr) minmax(65px,85px) minmax(80px,115px) minmax(65px,1fr); gap:6px; }
+  .filter-row label { font-size:12px; }
+  .blocks { overflow:auto; flex:1; min-height:105px; padding:0 12px; }
+  .chunk { padding:8px 0; border-bottom:1px solid var(--line); }
+  .chunk header { display:flex; flex-wrap:wrap; gap:6px; align-items:center; color:var(--muted); font-size:12px; }
+  .chunk header strong { color:var(--ink); }
+  .chunk header label { margin-left:auto; color:var(--pine); }
+  .chunk button { padding:2px 5px; }
+  .chunk pre { font:inherit; white-space:pre-wrap; overflow-wrap:anywhere; margin:4px 0 0; }
+  .chunk ul { margin:4px 0 0; padding-left:20px; display:grid; grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); column-gap:13px; }
+  .chunk li { overflow-wrap:anywhere; }
+  .form { border-top:1px solid var(--line); max-height:48%; overflow:auto; }
+  .form textarea { width:100%; min-height:42px; resize:vertical; }
+  .form .field,.form .actions { margin-top:6px; }
+  .timer { font-variant-numeric:tabular-nums; }
+  #minutes { width:70px; }
+  .chip { padding:2px 6px; }
+  .context { margin-bottom:6px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .message { padding:10px 12px; }
+  #status { font-size:12px; color:var(--muted); }
+  #status.error { color:#a02c2a; }
+  @media (max-width:850px) {
+    #workspace { height:auto; min-height:0; grid-template-columns:1fr; }
+    .left { height:49vh; min-height:320px; }
+    .right { min-height:620px; }
+    .blocks { min-height:220px; max-height:48vh; }
+    .form { max-height:none; }
+    .filter-row { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  }
+</style>
+</head>
+<body>
+<header class="masthead">
+  <h1>SciAudit · Разметка</h1>
+  <label>Annotator ID <input id="annotator" value="student_01" size="11" autocomplete="off" maxlength="64" spellcheck="false"></label>
+  <label>Режим <select id="mode">
+    <option value="manual">Ручная разметка</option>
+    <option value="review">Независимое ревью</option>
+    <option value="llm_corrected">Исправление LLM</option>
+    <option value="agent_corrected">Исправление агента</option>
+    <option value="final">Согласование final</option>
+  </select></label>
+  <output id="progress" class="progress"></output>
+  <a id="export" class="button" hidden>Скачать JSONL</a>
+</header>
+<p id="startup" class="message">Загрузка…</p>
+<main id="workspace" hidden>
+  <section class="pane left" aria-labelledby="pdf-title">
+    <div class="toolbar">
+      <h2 id="pdf-title">Оригинал PDF</h2>
+      <label>Стр. <input id="pdf-page" type="number" min="1" value="1" aria-label="Страница PDF"></label>
+      <button id="pdf-go" type="button">Перейти</button>
+      <a id="pdf-new" class="button" target="_blank" rel="noopener" hidden>В новой вкладке</a>
+    </div>
+    <div id="pdf-help" class="pdf-help">
+      <p>Локальный PDF для этой статьи не найден. Выберите файл, чтобы открыть его слева.</p>
+      <input id="pdf-file" type="file" accept=".pdf,application/pdf" aria-label="Выбрать локальный PDF">
+    </div>
+    <div id="pdf-pages" class="pdf-pages" aria-label="Страницы оригинального PDF" hidden></div>
+    <iframe id="pdf" class="pdf" title="Оригинальный PDF статьи" hidden></iframe>
+  </section>
+  <section class="pane right" aria-label="Утверждение, блоки и разметка">
+    <div class="claim">
+      <div class="selectors">
+        <label class="field">Статья <select id="paper"></select></label>
+        <label class="field">Claim <select id="claim"></select></label>
+      </div>
+      <p id="claim-en" lang="en"></p>
+      <p id="claim-ru" lang="ru"></p>
+      <small id="claim-type"></small>
+      <details id="location"><summary>Source location</summary><div id="location-text"></div></details>
+    </div>
+    <section class="filters" aria-label="Фильтры блоков">
+      <div class="filter-row">
+        <label class="field">Поиск по тексту <input id="query" type="search"></label>
+        <label class="field">Block ID <input id="bid" type="search" placeholder="b001"></label>
+        <label class="field">Раздел <select id="section"></select></label>
+        <label class="field">Страница <select id="page"></select></label>
+        <label class="field">Тип <select id="kind"></select></label>
+        <label class="field">Метка <select id="label"></select></label>
+      </div>
+      <small id="shown"></small>
+    </section>
+    <section class="blocks" id="blocks" aria-label="Блоки статьи в исходном порядке"></section>
+    <section class="form" aria-labelledby="form-title">
+      <h2 id="form-title">Разметка</h2>
+      <div id="context" class="context" hidden></div>
+      <div id="answer">
+        <div class="actions">
+          <label>Verdict <select id="verdict">
+            <option value="">Выберите</option>
+            <option value="warranted">warranted</option>
+            <option value="overclaimed">overclaimed</option>
+            <option value="contradicted">contradicted</option>
+            <option value="insufficient">insufficient</option>
+          </select></label>
+          <div class="chips"><span>Evidence:</span><span id="evidence" class="chips"></span></div>
+        </div>
+        <label class="field">Rationale <textarea id="rationale" rows="2"></textarea></label>
+        <div class="actions">
+          <output class="timer" id="clock" aria-label="Время таймера">00:00</output>
+          <button id="timer" type="button">Старт</button>
+          <button id="apply-time" type="button">Взять с таймера</button>
+          <label>Мин. <input id="minutes" aria-label="Фактическое время в минутах" type="number" min="0" step="any"></label>
+          <label><input id="time-confirmed" type="checkbox">Время подтверждено</label>
+        </div>
+        <label id="resolve-field" class="field" hidden><span><input id="resolved" type="checkbox">Итог согласован с проверяющим</span></label>
+      </div>
+      <div id="review" hidden>
+        <label>Решение <select id="agreed"><option value="">Выберите</option><option value="true">Согласен</option><option value="false">Есть расхождения</option></select></label>
+        <label><input id="source-checked" type="checkbox">Сверил с оригиналом</label>
+        <label class="field">Комментарий <textarea id="note" rows="2"></textarea></label>
+      </div>
+      <div class="actions">
+        <button id="draft" type="button" hidden>Сохранить черновик</button>
+        <button id="finish" class="primary" type="button" hidden>Завершить</button>
+        <output id="status" aria-live="polite"></output>
+      </div>
+    </section>
+  </section>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const filterFields = ["section", "page", "kind", "label"];
+const labels = {
+  "llm_raw.jsonl": "Для этого claim ещё нет ответа в llm_raw.jsonl.",
+  "agent_raw.jsonl": "Для этого claim ещё нет ответа в agent_raw.jsonl.",
+  "manual.jsonl": "Для этого claim ещё нет записи в manual.jsonl.",
+  "reviews.jsonl with source_checked": "Для этого claim ещё нет независимой сверки с оригиналом.",
+  "manual author as annotator_id": "Итог сохраняет автор ручной разметки для этого claim.",
+  "independent reviewer": "Для ревью выберите ID, отличный от ID автора."
+};
+let catalog, selected, phase, article = null, blockList = [], evidence = new Set();
+let pdfUrl = "", pdfPages = [], localPdf = null, timerStart = null, elapsed = 0;
+let draftTimer = null, dirty = false, pending = Promise.resolve(true), switching = false;
+const annotatorPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+function route(path, parameters) {
+  return path + "?" + new URLSearchParams(parameters);
+}
+
+async function api(path, request) {
+  const response = await fetch(path, request);
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error);
+  return payload;
+}
+
+function message(text, error = false) {
+  el("status").textContent = text;
+  el("status").classList.toggle("error", error);
+}
+
+function options(select, items, blank) {
+  const old = select.value;
+  select.replaceChildren();
+  if (blank) select.append(new Option(blank, ""));
+  for (const [value, label] of items) select.append(new Option(label, value));
+  if ([...select.options].some(option => option.value === old)) select.value = old;
+}
+
+function setClaims() {
+  const claims = catalog.claims.filter(claim => claim.paper_id === el("paper").value);
+  options(el("claim"), claims.map(claim => [claim.instance_id, claim.instance_id]));
+}
+
+function pdfOnPage(page) {
+  if (!pdfUrl) return;
+  if (pdfPages.length) page = Math.min(page, pdfPages.length);
+  el("pdf-page").value = page;
+  const link = pdfUrl + "#page=" + page;
+  if (pdfPages.length) {
+    const viewer = el("pdf-pages");
+    const target = viewer.children[page - 1];
+    viewer.scrollTop += target.getBoundingClientRect().top - viewer.getBoundingClientRect().top;
+  } else {
+    el("pdf").src = link;
+  }
+  el("pdf-new").href = link;
+}
+
+function setPdf(url, pages = [], paperId = "") {
+  pdfUrl = url;
+  pdfPages = pages;
+  const viewer = el("pdf-pages");
+  const contents = document.createDocumentFragment();
+  for (const [index, size] of pages.entries()) {
+    const number = index + 1;
+    const figure = document.createElement("figure");
+    const caption = document.createElement("figcaption");
+    caption.textContent = "Страница " + number;
+    const image = document.createElement("img");
+    image.alt = "Страница " + number + " оригинального PDF";
+    image.loading = "lazy";
+    image.width = size.width;
+    image.height = size.height;
+    image.src = route("/pdf/page", {paper_id:paperId, number});
+    figure.append(caption, image);
+    contents.append(figure);
+  }
+  viewer.replaceChildren(contents);
+  viewer.hidden = pages.length === 0;
+  el("pdf").hidden = !url || pages.length > 0;
+  el("pdf").removeAttribute("src");
+  el("pdf-help").hidden = !!url;
+  el("pdf-new").hidden = !url;
+  if (url) pdfOnPage(1);
+}
+
+function drawEvidence() {
+  const target = el("evidence");
+  target.replaceChildren();
+  if (!evidence.size) target.append(document.createTextNode("—"));
+  for (const bid of evidence) {
+    const button = document.createElement("button");
+    button.className = "chip";
+    button.textContent = bid + " ×";
+    button.setAttribute("aria-label", "Удалить " + bid);
+    button.addEventListener("click", () => {
+      evidence.delete(bid);
+      drawEvidence();
+      drawBlocks();
+      changed();
+    });
+    target.append(button);
+  }
+}
+
+function drawBlocks() {
+  const list = el("blocks");
+  const term = el("query").value.trim().toLocaleLowerCase();
+  const bid = el("bid").value.trim().toLocaleLowerCase();
+  const values = Object.fromEntries(filterFields.map(field => [field, el(field).value]));
+  const filtered = blockList.filter(block =>
+    (!term || block.text.toLocaleLowerCase().includes(term)) &&
+    (!bid || block.bid.toLocaleLowerCase() === bid) &&
+    filterFields.every(field => !values[field] || String(block[field] ?? "") === values[field])
+  );
+  const rows = document.createDocumentFragment();
+  for (const block of filtered) {
+    const row = document.createElement("article");
+    row.className = "chunk";
+    const heading = document.createElement("header");
+    const identifier = document.createElement("strong");
+    identifier.textContent = block.bid;
+    heading.append(identifier, document.createTextNode(
+      [block.kind, block.section, block.label].filter(Boolean).join(" · ")
+    ));
+    if (block.page != null) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.disabled = !pdfUrl || !Number.isInteger(Number(block.page)) || Number(block.page) < 1;
+      button.textContent = "стр. " + block.page;
+      button.addEventListener("click", () => pdfOnPage(Number(block.page)));
+      heading.append(button);
+    }
+    if (phase === "form") {
+      const label = document.createElement("label");
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.checked = evidence.has(block.bid);
+      check.setAttribute("aria-label", "Evidence " + block.bid);
+      check.addEventListener("change", () => {
+        if (check.checked) evidence.add(block.bid);
+        else evidence.delete(block.bid);
+        drawEvidence();
+        changed();
+      });
+      label.append(check, "Evidence");
+      heading.append(label);
+    }
+    row.append(heading);
+    const [lead, ...cells] = block.kind === "table" ? block.text.split(" | ") : [block.text];
+    const content = document.createElement("pre");
+    content.textContent = lead;
+    row.append(content);
+    if (cells.length) {
+      const grid = document.createElement("ul");
+      for (const cell of cells) {
+        const item = document.createElement("li");
+        item.textContent = cell;
+        grid.append(item);
+      }
+      row.append(grid);
+    }
+    rows.append(row);
+  }
+  list.replaceChildren(rows);
+  el("shown").textContent = "Блоки: " + filtered.length + " из " + blockList.length;
+}
+
+function actualSeconds() {
+  return elapsed + (timerStart === null ? 0 : (performance.now() - timerStart) / 1000);
+}
+
+function renderClock() {
+  const seconds = Math.floor(actualSeconds());
+  el("clock").value = [Math.floor(seconds / 60), seconds % 60]
+    .map(value => String(value).padStart(2, "0")).join(":");
+  el("timer").textContent = timerStart === null ? (elapsed ? "Продолжить" : "Старт") : "Пауза";
+}
+
+function pause() {
+  elapsed = actualSeconds();
+  timerStart = null;
+  renderClock();
+}
+
+function formValues() {
+  const values = {
+    verdict: el("verdict").value,
+    evidence: [...evidence],
+    rationale: el("rationale").value,
+    minutes: el("minutes").value === "" ? null : el("minutes").valueAsNumber,
+    elapsed: actualSeconds(),
+    time_confirmed: el("time-confirmed").checked,
+    resolved: el("resolved").checked,
+    note: el("note").value,
+    source_checked: el("source-checked").checked
+  };
+  if (el("agreed").value) values.agreed = el("agreed").value === "true";
+  return values;
+}
+
+function saveDraft(show = false) {
+  clearTimeout(draftTimer);
+  if (!selected || !["form", "review"].includes(phase)) return pending;
+  const payload = JSON.stringify({...selected, form: formValues()});
+  dirty = false;
+  pending = pending.then(async () => {
+    try {
+      await api("/api/draft", {method:"POST", headers:{"Content-Type":"application/json"}, body:payload});
+      if (show) message("Черновик сохранён");
+      else if (el("status").classList.contains("error")) message("");
+      return true;
+    } catch (error) {
+      dirty = true;
+      message(error.message, true);
+      return false;
+    }
+  });
+  return pending;
+}
+
+function changed() {
+  if (!selected || !["form", "review"].includes(phase)) return;
+  dirty = true;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => saveDraft(), 450);
+}
+
+function setAnswer(data) {
+  const source = data.context.raw || data.context.author || {};
+  const form = data.draft || {
+    verdict: source.verdict, evidence: source.predicted_eids || source.supporting_eids,
+    rationale: source.rationale_short || source.rationale
+  };
+  evidence = new Set(form.evidence || []);
+  el("verdict").value = form.verdict || "";
+  el("rationale").value = form.rationale || "";
+  el("minutes").value = form.minutes ?? "";
+  el("time-confirmed").checked = !!form.time_confirmed;
+  el("resolved").checked = !!form.resolved;
+  el("note").value = form.note || "";
+  el("agreed").value = form.agreed == null ? "" : String(form.agreed);
+  el("source-checked").checked = !!form.source_checked;
+  timerStart = null;
+  elapsed = form.elapsed || 0;
+  renderClock();
+  drawEvidence();
+}
+
+function recordText(record) {
+  if (record.verdict) {
+    return [record.verdict, (record.supporting_eids || []).join(", "), record.rationale].filter(Boolean).join(" · ");
+  }
+  return [record.agreed ? "Согласие" : "Расхождения", record.note].join(" · ");
+}
+
+function applyState(data) {
+  phase = data.phase;
+  const context = el("context");
+  context.textContent = "";
+  const rows = [];
+  if (data.saved) rows.push("Сохранено · " + recordText(data.saved));
+  if (data.context.missing) rows.push(labels[data.context.missing] || data.context.missing);
+  if (data.context.blind) rows.push("Ваш независимый ответ · " + recordText(data.context.blind));
+  if (data.context.author) rows.push("Ответ автора · " + recordText(data.context.author));
+  if (data.context.review) rows.push("Ревью · " + recordText(data.context.review));
+  context.textContent = rows.join("\n");
+  context.hidden = !rows.length;
+  el("answer").hidden = phase !== "form";
+  el("review").hidden = phase !== "review";
+  el("resolve-field").hidden = selected.mode !== "final";
+  el("form-title").textContent = phase === "review" ? "Решение проверяющего" : "Разметка";
+  el("draft").hidden = el("finish").hidden = !["form", "review"].includes(phase);
+  el("finish").textContent = selected.mode === "review" && phase === "form"
+    ? "Сохранить независимый ответ" : "Завершить";
+  el("claim-en").textContent = data.claim.text;
+  el("claim-ru").textContent = data.translation || "";
+  el("claim-type").textContent = data.claim.claim_type || "";
+  el("location").hidden = !data.claim.source_location;
+  el("location").open = false;
+  el("location-text").textContent = data.claim.source_location || "";
+  setAnswer(data);
+  drawBlocks();
+  const paperClaims = catalog.claims.filter(claim => claim.paper_id === article.paper_id);
+  const completed = new Set(data.completed);
+  el("progress").value = "Статья " + paperClaims.filter(claim => completed.has(claim.instance_id)).length +
+    "/" + paperClaims.length + " · Набор " + completed.size + "/" + catalog.claims.length;
+  el("export").hidden = completed.size === 0;
+  el("export").href = route("/api/export", {annotator:selected.annotator, mode:selected.mode});
+  message("");
+}
+
+async function activate() {
+  if (switching) return;
+  switching = true;
+  const previous = selected;
+  for (const field of ["annotator","mode","paper","claim","draft","finish"]) el(field).disabled = true;
+  try {
+    const annotator = el("annotator").value.trim();
+    if (!annotatorPattern.test(annotator)) throw new Error("Введите ID из строчных латинских букв, цифр, _ или -.");
+    if (timerStart !== null) { pause(); dirty = true; }
+    if (dirty && !await saveDraft()) throw new Error("Сохраните черновик перед сменой claim.");
+    if (!await pending && dirty) throw new Error("Сохраните черновик перед сменой claim.");
+    const next = {annotator, mode:el("mode").value, instance_id:el("claim").value};
+    const paper = catalog.papers.find(item => item.paper_id === el("paper").value);
+    const data = await api(route("/api/state", next));
+    if (article?.paper_id !== paper.paper_id) {
+      const paperParameters = {paper_id:paper.paper_id};
+      const [blocks, pdf] = await Promise.all([
+        api(route("/api/blocks", paperParameters)),
+        paper.local_pdf ? api(route("/api/pdf", paperParameters)).catch(() => ({pages:[]})) : {pages:[]}
+      ]);
+      blockList = blocks;
+      if (localPdf !== null) URL.revokeObjectURL(localPdf);
+      localPdf = null;
+      el("pdf-file").value = "";
+      setPdf(paper.local_pdf ? route("/pdf", paperParameters) : "", pdf.pages, paper.paper_id);
+      for (const field of ["query","bid"]) el(field).value = "";
+      for (const field of filterFields) {
+        const values = [...new Set(blockList.map(block => block[field])
+          .filter(value => value != null && value !== "").map(String))];
+        options(el(field), values.map(value => [value,value]), "Все");
+        el(field).value = "";
+      }
+      el("blocks").scrollTop = 0;
+    }
+    selected = next;
+    article = paper;
+    dirty = false;
+    localStorage.setItem("sciaudit-annotator", annotator);
+    applyState(data);
+  } catch (error) {
+    message(error.message, true);
+    if (previous) {
+      el("annotator").value = previous.annotator;
+      el("mode").value = previous.mode;
+      el("paper").value = article.paper_id;
+      setClaims();
+      el("claim").value = previous.instance_id;
+    }
+  } finally {
+    switching = false;
+    for (const field of ["annotator","mode","paper","claim","draft","finish"]) el(field).disabled = false;
+  }
+}
+
+async function finish() {
+  if (switching || !selected) return;
+  switching = true;
+  for (const field of ["annotator","mode","paper","claim","draft","finish"]) el(field).disabled = true;
+  try {
+    pause();
+    clearTimeout(draftTimer);
+    await pending;
+    await api("/api/finish", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({...selected,form:formValues()})});
+    dirty = false;
+    applyState(await api(route("/api/state", selected)));
+    message(phase === "review" ? "Независимый ответ сохранён. Открыта разметка автора." : "Готовая запись сохранена.");
+  } catch (error) {
+    message(error.message, true);
+  } finally {
+    switching = false;
+    for (const field of ["annotator","mode","paper","claim","draft","finish"]) el(field).disabled = false;
+  }
+}
+
+el("paper").addEventListener("change", () => { setClaims(); activate(); });
+for (const field of ["annotator","mode","claim"]) el(field).addEventListener("change", activate);
+for (const field of ["query","bid",...filterFields]) el(field).addEventListener("input", drawBlocks);
+for (const field of ["verdict","rationale","minutes","time-confirmed","resolved","note","agreed","source-checked"]) {
+  el(field).addEventListener("input", () => {
+    if (field === "minutes") el("time-confirmed").checked = false;
+    changed();
+  });
+}
+el("draft").addEventListener("click", () => saveDraft(true));
+el("finish").addEventListener("click", finish);
+el("timer").addEventListener("click", () => {
+  if (timerStart === null) { timerStart = performance.now(); el("time-confirmed").checked = false; }
+  else pause();
+  renderClock();
+  changed();
+});
+el("apply-time").addEventListener("click", () => {
+  pause();
+  el("minutes").value = (elapsed / 60).toFixed(2);
+  el("time-confirmed").checked = false;
+  changed();
+});
+setInterval(renderClock, 250);
+setInterval(() => { if (timerStart !== null && !switching) saveDraft(); }, 5000);
+window.addEventListener("pagehide", () => {
+  if (selected && !switching && (dirty || timerStart !== null)) {
+    fetch("/api/draft", {method:"POST", headers:{"Content-Type":"application/json"}, keepalive:true,
+      body:JSON.stringify({...selected,form:formValues()})}).catch(() => {});
+  }
+});
+el("pdf-go").addEventListener("click", () => {
+  const page = el("pdf-page").valueAsNumber;
+  if (Number.isInteger(page) && page > 0) pdfOnPage(page);
+});
+el("pdf-file").addEventListener("change", () => {
+  const file = el("pdf-file").files[0];
+  if (!file) return;
+  if (localPdf !== null) URL.revokeObjectURL(localPdf);
+  localPdf = URL.createObjectURL(file);
+  setPdf(localPdf);
+  drawBlocks();
+});
+
+async function start() {
+  if (location.protocol === "file:") {
+    el("startup").textContent = "Запустите из корня проекта: python scripts/annotate.py";
+    return;
+  }
+  try {
+    catalog = await api("/api/catalog");
+    el("annotator").value = localStorage.getItem("sciaudit-annotator") || "student_01";
+    options(el("paper"), catalog.papers.map(paper => [paper.paper_id, paper.title]));
+    setClaims();
+    el("startup").hidden = true;
+    el("workspace").hidden = false;
+    await activate();
+  } catch (error) {
+    el("startup").textContent = error.message;
+  }
+}
+start();
+</script>
+</body>
+</html>
