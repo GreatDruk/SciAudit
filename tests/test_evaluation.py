@@ -1,3 +1,6 @@
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -246,7 +249,13 @@ def test_human_corrections_compare_sets_and_real_minutes() -> None:
             "a", "warranted", "2", "3", "4", method="agent_corrected", human_minutes=1
         ),
         annotation(
-            "b", "warranted", "2", "1", method="agent_corrected", human_minutes=2
+            "b",
+            "warranted",
+            "2",
+            "1",
+            method="agent_corrected",
+            human_minutes=2,
+            rationale="Rephrased after reading the source",
         ),
         annotation("c", "insufficient", "3", method="agent_corrected", human_minutes=3),
         annotation(
@@ -256,6 +265,8 @@ def test_human_corrections_compare_sets_and_real_minutes() -> None:
     report = compare_corrections(raw, corrected)
     assert report["changed_verdict_count"] == 1
     assert report["changed_evidence_set_count"] == 2
+    assert report["changed_rationale_count"] == 1
+    assert report["changed_rationale_fraction"]["value"] == pytest.approx(1 / 3)
     assert report["added_evidence_id_count"] == 3
     assert report["removed_evidence_id_count"] == 1
     assert report["corrected_answer_fraction"] == {
@@ -283,4 +294,28 @@ def test_teacher_human_corrections() -> None:
     )
     assert report["matched_count"] == 1
     assert report["corrected_answer_fraction"]["value"] == 0
+    assert report["changed_rationale_count"] == 1
     assert report["human_minutes"]["mean"] == 1
+
+
+def test_corrections_cli_checks_teacher_files() -> None:
+    EXAMPLES = ROOT / "data/examples"
+    INPUTS = EXAMPLES / "inputs.jsonl"
+    result = subprocess.run(
+        [
+            sys.executable,
+            ROOT / "scripts/compare_corrections.py",
+            "--raw",
+            EXAMPLES / "agent_raw.jsonl",
+            "--corrected",
+            EXAMPLES / "agent_corrected.jsonl",
+            "--inputs",
+            INPUTS,
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["changed_rationale_count"] == 1
