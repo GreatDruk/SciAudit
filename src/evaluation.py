@@ -332,7 +332,8 @@ def compare_corrections(
             raise DataValidationError(f"{record.location}: expected a human correction")
 
     matched = predictions.keys() & annotations.keys()
-    verdict_changes = evidence_changes = answer_changes = added = removed = 0
+    verdict_changes = evidence_changes = answer_changes = rationale_changes = 0
+    added = removed = 0
     for instance_id in sorted(matched):
         before = predictions[instance_id].data
         after = annotations[instance_id].data
@@ -343,6 +344,9 @@ def compare_corrections(
         verdict_changes += verdict_changed
         evidence_changes += evidence_changed
         answer_changes += verdict_changed or evidence_changed
+        rationale_changes += rationale_changed(
+            before["rationale_short"], after["rationale"]
+        )
         added += len(revised - original)
         removed += len(original - revised)
 
@@ -353,6 +357,10 @@ def compare_corrections(
         "missing_corrected_ids": sorted(predictions.keys() - annotations.keys()),
         "changed_verdict_count": verdict_changes,
         "changed_evidence_set_count": evidence_changes,
+        "changed_rationale_count": rationale_changes,
+        "changed_rationale_fraction": _ratio(
+            rationale_changes, len(matched), empty=None
+        ),
         "added_evidence_id_count": added,
         "removed_evidence_id_count": removed,
         "corrected_answer_fraction": _ratio(answer_changes, len(matched), empty=None),
@@ -362,3 +370,8 @@ def compare_corrections(
             "median": float(median(minutes)) if minutes else None,
         },
     }
+
+
+def rationale_changed(raw: str, corrected: str) -> bool:
+    """Detect textual edits while ignoring differences in whitespace."""
+    return raw.split() != corrected.split()

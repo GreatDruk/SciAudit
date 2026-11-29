@@ -20,6 +20,7 @@ def annotation(instance_id: str, verdict: str, *bids: str, **fields: object) -> 
             "instance_id": instance_id,
             "verdict": verdict,
             "supporting_eids": list(bids),
+            "rationale": "Rationale",
             "method": "final",
             "reviewer_id": "student_02",
             "annotator_id": "student_01",
@@ -32,7 +33,12 @@ def annotation(instance_id: str, verdict: str, *bids: str, **fields: object) -> 
 def prediction(instance_id: str, verdict: str, *bids: str) -> Record:
     return Record(
         f"pred:{instance_id}",
-        {"instance_id": instance_id, "verdict": verdict, "predicted_eids": list(bids)},
+        {
+            "instance_id": instance_id,
+            "verdict": verdict,
+            "predicted_eids": list(bids),
+            "rationale_short": "Rationale",
+        },
     )
 
 
