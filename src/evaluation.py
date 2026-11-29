@@ -6,6 +6,7 @@ import math
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from statistics import mean, median
 from typing import TypedDict
 
 from .validation import (
@@ -303,4 +304,47 @@ def score_rankings(
         "f1": _average(f1, count),
         "mrr": _average(reciprocal_ranks, count),
         "complete_evidence_recall": _ratio(complete, count, empty=None),
+    }
+
+
+def compare_corrections(
+    raw: Collection[Record], corrected: Collection[Record]
+) -> JsonObject:
+    """Compare schema-valid raw predictions and human corrections by instance ID."""
+    predictions = _index_outcomes("prediction", raw)
+    annotations = _index_outcomes("annotation", corrected)
+    for record in corrected:
+        if record.data["method"] not in {"llm_corrected", "agent_corrected"}:
+            raise DataValidationError(f"{record.location}: expected a human correction")
+
+    matched = predictions.keys() & annotations.keys()
+    verdict_changes = evidence_changes = answer_changes = added = removed = 0
+    for instance_id in sorted(matched):
+        before = predictions[instance_id].data
+        after = annotations[instance_id].data
+        verdict_changed = before["verdict"] != after["verdict"]
+        original = set(before["predicted_eids"])
+        revised = set(after["supporting_eids"])
+        evidence_changed = original != revised
+        verdict_changes += verdict_changed
+        evidence_changes += evidence_changed
+        answer_changes += verdict_changed or evidence_changed
+        added += len(revised - original)
+        removed += len(original - revised)
+
+    minutes = [record.data["human_minutes"] for record in corrected]
+    return {
+        "matched_count": len(matched),
+        "missing_raw_ids": sorted(annotations.keys() - predictions.keys()),
+        "missing_corrected_ids": sorted(predictions.keys() - annotations.keys()),
+        "changed_verdict_count": verdict_changes,
+        "changed_evidence_set_count": evidence_changes,
+        "added_evidence_id_count": added,
+        "removed_evidence_id_count": removed,
+        "corrected_answer_fraction": _ratio(answer_changes, len(matched), empty=None),
+        "human_minutes": {
+            "count": len(minutes),
+            "mean": float(mean(minutes)) if minutes else None,
+            "median": float(median(minutes)) if minutes else None,
+        },
     }
