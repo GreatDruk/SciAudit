@@ -3,7 +3,7 @@ import math
 import pytest
 
 from src.paper_loader import Block
-from src.retrieval_lexical import BM25Index, tokenize
+from src.retrieval_lexical import BM25Index, scientific_features, tokenize
 
 
 def test_bm25_matches_manual_okapi_calculation() -> None:
@@ -81,3 +81,22 @@ def test_neutral_spacing_preserves_tokens() -> None:
     )
     assert tokenize("GPT‑4o").tokens == ("gpt-4o",)
     assert tokenize("$-2$ percentage points").numbers == {"-2pp"}
+
+
+def test_numeric_only_match_cannot_get_context_bonus() -> None:
+    query = tokenize("Net-X has 82% accuracy on Data-1")
+    matching = tokenize("Net-X measured 82% accuracy on Data-1")
+    counterexample = tokenize("Net-X measured 81% accuracy on Data-1")
+    unrelated = tokenize("OtherNet energy 82% in Data-2")
+    match, contrary, other = (
+        scientific_features(query, text, "table", {}, context_threshold=0.5)
+        for text in (matching, counterexample, unrelated)
+    )
+    assert match.number_bonus_eligible and match.table_context
+    assert contrary.number_overlap == 0 and contrary.table_context
+    assert (
+        other.number_overlap == 1
+        and not other.number_bonus_eligible
+        and not other.table_context
+    )
+    assert match.value > contrary.value > other.value
