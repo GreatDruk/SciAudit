@@ -287,6 +287,9 @@ def main() -> int:
     )
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--cache-dir", type=Path, help="Local Hugging Face Hub cache")
+    parser.add_argument(
+        "--output", type=Path, help="Save JSON to this path instead of stdout"
+    )
     args = parser.parse_args()
     if (args.split == "control") != (args.development_report is not None):
         parser.error("--development-report is required for control and only used there")
@@ -316,11 +319,16 @@ def main() -> int:
                 for name, config in configs.items()
             },
         }
+        serialized = json.dumps(report, indent=2, allow_nan=False)
+        if args.output is not None:
+            with args.output.open("x", encoding="utf-8") as stream:
+                stream.write(serialized + "\n")
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"Retrieval evaluation failed: {exc}", file=sys.stderr)
         return 1
 
-    print(json.dumps(report, indent=2, allow_nan=False))
+    if args.output is None:
+        print(serialized)
     return 0
 
 
