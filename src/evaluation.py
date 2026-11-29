@@ -276,6 +276,7 @@ def score_rankings(
     precision, recall, f1, reciprocal_ranks = [], [], [], []
     complete = 0
     empty_gold_ids = []
+    per_instance = {}
     for instance_id, evidence in gold_evidence.items():
         ranking = rankings[instance_id]
         if len(ranking) > k or len(set(ranking)) != len(ranking):
@@ -283,11 +284,23 @@ def score_rankings(
                 f"{instance_id}: expected up to {k} unique ranked bids"
             )
         expected = set(evidence)
+        positions = [rank for rank, bid in enumerate(ranking, 1) if bid in expected]
+        hits = len(positions)
+        per_instance[instance_id] = {
+            "gold_count": len(expected),
+            "returned_count": len(ranking),
+            "hits": hits,
+            "precision": _ratio(hits, k) if expected else None,
+            "recall": _ratio(hits, len(expected)) if expected else None,
+            "f1": _ratio(2 * hits, k + len(expected)) if expected else None,
+            "reciprocal_rank": (1 / positions[0] if positions else 0.0)
+            if expected
+            else None,
+            "complete_evidence": hits == len(expected) if expected else None,
+        }
         if not expected:
             empty_gold_ids.append(instance_id)
             continue
-        positions = [rank for rank, bid in enumerate(ranking, 1) if bid in expected]
-        hits = len(positions)
         precision.append(hits / k)
         recall.append(hits / len(expected))
         f1.append(2 * hits / (k + len(expected)))
@@ -304,6 +317,7 @@ def score_rankings(
         "f1": _average(f1, count),
         "mrr": _average(reciprocal_ranks, count),
         "complete_evidence_recall": _ratio(complete, count, empty=None),
+        "per_instance": per_instance,
     }
 
 
