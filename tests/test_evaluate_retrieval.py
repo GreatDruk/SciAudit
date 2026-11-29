@@ -2,6 +2,7 @@ import json
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
@@ -53,6 +54,17 @@ def test_benchmark_uses_real_cutoffs_and_reuses_warm_indexes() -> None:
     assert report["by_cutoff"]["3"]["recall"]["value"] == 1
     assert report["by_cutoff"]["3"]["mrr"]["value"] == pytest.approx(1 / 3)
     assert report["by_cutoff"]["20"]["mrr"]["value"] == 0.25
+    ranked = report["by_cutoff"]["3"]["per_instance"]["a"]["ranking"]
+    assert [item["bid"] for item in ranked] == ["seed", "second", "adjacent"]
+    assert [item["rank"] for item in ranked] == [1, 2, 3]
+    assert all(isinstance(item["score"], float) for item in ranked)
+    assert report["by_cutoff"]["3"]["per_paper"]["synthetic"]["recall"]["value"] == 1
+    assert (
+        report["by_cutoff"]["3"]["per_paper"]["synthetic"]["warm_retrieval"][
+            "sample_count"
+        ]
+        == 2
+    )
     for scores in report["by_cutoff"].values():
         assert scores["warm_retrieval"]["sample_count"] == 2
         assert scores["warm_retrieval"]["total_seconds"] >= 0
@@ -123,6 +135,23 @@ def test_retrieval_cli_runs_all_ablations_on_teacher_examples(
     assert report["instance_ids"] == ["demo_01"]
     assert len(report["results"]) == 5
     assert report["configuration"]["cutoffs"] == [1, 3, 5, 10, 20]
+    assert (
+        report["code"]["algorithm_sha256"]
+        == benchmark.code_version(benchmark.ROOT)["algorithm_sha256"]
+    )
+    assert (
+        report["data"]["inputs_sha256"]
+        == sha256((EXAMPLES / "inputs.jsonl").read_bytes()).hexdigest()
+    )
+    assert (
+        report["data"]["gold_sha256"]
+        == sha256((EXAMPLES / "final_annotations.jsonl").read_bytes()).hexdigest()
+    )
+    paper = report["data"]["papers"]["data/examples/SYNTH_P01.json"]
+    assert (
+        paper["sha256"]
+        == sha256((EXAMPLES / "SYNTH_P01.json").read_bytes()).hexdigest()
+    )
     for result in report["results"].values():
         assert result["cold_indexing"]["sample_count"] == 1
         assert result["by_cutoff"]["20"]["precision"]["value"] == 0.05
