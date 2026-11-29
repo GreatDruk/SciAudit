@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import re
+from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
+from .paper_loader import Block
 from .prep.lexical import normalized
 
 _MANTISSA = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+"
@@ -105,3 +108,54 @@ def tokenize(text: str) -> LexicalTerms:
 
 def join_wrapped_hyphens(text: str) -> str:
     return _WRAPPED_HYPHEN.sub("-", text)
+
+
+class BM25Index:
+    def __init__(
+        self, blocks: tuple[Block, ...], *, k1: float, b: float, metadata_weight: float
+    ) -> None:
+        self.terms = tuple(tokenize(block.text) for block in blocks)
+        self.counts = tuple(Counter(terms.tokens) for terms in self.terms)
+        self.metadata = tuple(
+            frozenset(
+                tokenize(
+                    " ".join(value for value in (block.section, block.label) if value)
+                ).tokens
+            )
+            if metadata_weight
+            else frozenset()
+            for block in blocks
+        )
+        size = len(blocks)
+        frequencies = Counter(
+            term
+            for counts, metadata in zip(self.counts, self.metadata, strict=True)
+            for term in counts.keys() | metadata
+        )
+        self.idf = {
+            term: math.log1p((size - frequency + 0.5) / (frequency + 0.5))
+            for term, frequency in frequencies.items()
+        }
+        average = sum(len(terms.tokens) for terms in self.terms) / (size or 1) or 1.0
+        self.length_norms = tuple(
+            k1 * (1 - b + b * len(term.tokens) / average) for term in self.terms
+        )
+        self.k1 = k1
+        self.metadata_weight = metadata_weight
+
+    def scores(self, query: LexicalTerms) -> tuple[float, ...]:
+        terms = tuple(term for term in dict.fromkeys(query.tokens) if term in self.idf)
+        scores = []
+        for counts, metadata, norm in zip(
+            self.counts, self.metadata, self.length_norms, strict=True
+        ):
+            body = sum(
+                self.idf[term] * counts[term] * (self.k1 + 1) / (counts[term] + norm)
+                for term in terms
+                if counts[term]
+            )
+            # Presence only, once per term, so repeated section/label text
+            # cannot increase document term frequency or the length penalty.
+            heading = sum(self.idf[term] for term in terms if term in metadata)
+            scores.append(body + self.metadata_weight * heading)
+        return tuple(scores)
