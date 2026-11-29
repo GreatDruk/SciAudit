@@ -2,6 +2,7 @@ import pytest
 
 from src.evaluation import (
     score_predictions,
+    score_rankings,
     validate_final_gold,
 )
 from src.validation import DataValidationError, Record
@@ -178,3 +179,45 @@ def test_prediction_rejects_substantive_verdict_without_evidence() -> None:
 def test_gold_requires_independent_final_review(fields: dict[str, object]) -> None:
     with pytest.raises(DataValidationError, match="gold"):
         validate_final_gold([annotation("a", "insufficient", **fields)])
+
+
+def test_rankings_metric_definitions_and_missing_hits() -> None:
+    expected = {"a": ("p", "q"), "b": ("x",), "c": ("y",), "empty": ()}
+    rankings = {"a": ("other", "q", "p"), "b": ("x",), "c": (), "empty": ("something",)}
+    report = score_rankings(expected, rankings, k=3)
+    assert report["instance_count"] == 4
+    assert report["evidence_instance_count"] == 3
+    assert report["empty_gold_ids"] == ["empty"]
+    assert report["precision"]["value"] == pytest.approx(1 / 3)
+    assert report["recall"]["value"] == pytest.approx(2 / 3)
+    assert report["f1"]["value"] == pytest.approx((4 / 5 + 2 / 4) / 3)
+    assert report["mrr"] == {"numerator": 1.5, "denominator": 3, "value": 0.5}
+    assert report["complete_evidence_recall"]["value"] == pytest.approx(2 / 3)
+
+
+def test_rankings_distinguish_partial_and_complete_evidence() -> None:
+    report = score_rankings({"a": ("a", "b")}, {"a": ("a",)}, k=1)
+    assert report["recall"]["value"] == 0.5
+    assert report["complete_evidence_recall"]["value"] == 0
+    assert report["mrr"]["value"] == 1
+
+
+def test_rankings_without_any_gold_evidence_are_undefined() -> None:
+    report = score_rankings({"a": ()}, {"a": ()}, k=1)
+    for name in ("precision", "recall", "f1", "mrr", "complete_evidence_recall"):
+        assert report[name] == {"numerator": 0, "denominator": 0, "value": None}
+
+
+@pytest.mark.parametrize(
+    ("rankings", "message"),
+    [
+        ({}, "same instance IDs"),
+        ({"a": ("a", "a")}, "unique"),
+        ({"a": ("a", "b", "c")}, "up to 2"),
+    ],
+)
+def test_rankings_reject_invalid_benchmark_outputs(
+    rankings: dict[str, tuple[str, ...]], message: str
+) -> None:
+    with pytest.raises(DataValidationError, match=message):
+        score_rankings({"a": ("a",)}, rankings, k=2)
