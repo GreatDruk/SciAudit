@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Sequence
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypedDict
 
-from .validation import JsonObject, Record
+from .validation import (
+    EVIDENCE_FIELDS,
+    DataValidationError,
+    JsonObject,
+    Record,
+    validate_instance_ids,
+)
 
 VERDICTS = ("warranted", "overclaimed", "contradicted", "insufficient")
 MISSING = "missing"
@@ -32,6 +39,17 @@ def _ratio(
 
 def _average(values: Iterable[float], count: int) -> Ratio:
     return _ratio(math.fsum(values), count, empty=None)
+
+
+def _index_outcomes(kind: str, records: Collection[Record]) -> dict[str, Record]:
+    validate_instance_ids(records)
+    field = EVIDENCE_FIELDS[kind]
+    for record in records:
+        if record.data["verdict"] != "insufficient" and not record.data[field]:
+            raise DataValidationError(
+                f"{record.location}: {record.data['verdict']!r} requires non-empty {field}"
+            )
+    return {record.data["instance_id"]: record for record in records}
 
 
 @dataclass(frozen=True)
@@ -138,4 +156,85 @@ def _verdict_metrics(answers: Sequence[_ScoredAnswer]) -> JsonObject:
         "per_class": per_class,
         "macro_f1": _average(macro_values, len(macro_labels)),
         "macro_f1_classes": macro_labels,
+    }
+
+
+def _prediction_summary(answers: Sequence[_ScoredAnswer]) -> JsonObject:
+    evidence = [answer.evidence for answer in answers]
+    scores = [item.scores() for item in evidence]
+    totals = _Evidence(
+        sum(item.hits for item in evidence),
+        sum(item.predicted for item in evidence),
+        sum(item.gold for item in evidence),
+        all(item.exact for item in evidence),
+    )
+    return {
+        "verdict": _verdict_metrics(answers),
+        "evidence": {
+            "micro": totals.scores(),
+            "macro": {
+                name: _average(
+                    (item[name]["value"] or 0.0 for item in scores), len(scores)
+                )
+                for name in ("precision", "recall", "f1")
+            },
+            "exact_set_match": _ratio(
+                sum(item.exact for item in evidence), len(answers)
+            ),
+        },
+    }
+
+
+def score_predictions(
+    gold: Collection[Record],
+    predictions: Collection[Record],
+    *,
+    papers: Mapping[str, str] | None = None,
+    failures: Mapping[str, str] | None = None,
+) -> JsonObject:
+    """Score schema-valid records on every gold instance, including absent outputs."""
+    expected = _index_outcomes("annotation", gold)
+    if not expected:
+        raise DataValidationError("no gold annotations to score")
+    received = _index_outcomes("prediction", predictions)
+    failures = {} if failures is None else failures
+    for ids, source in ((received.keys(), "prediction"), (failures.keys(), "failure")):
+        extra = ids - expected.keys()
+        if extra:
+            raise DataValidationError(
+                f"{source} instance_id(s) absent from gold: {', '.join(sorted(extra))}"
+            )
+    conflicts = received.keys() & failures.keys()
+    if conflicts:
+        raise DataValidationError(
+            f"both prediction and technical failure for: {', '.join(sorted(conflicts))}"
+        )
+    if papers is not None and (unknown := expected.keys() - papers.keys()):
+        raise DataValidationError(
+            f"gold instance_id(s) absent from inputs: {', '.join(sorted(unknown))}"
+        )
+
+    answers = [
+        _ScoredAnswer.compare(
+            instance_id,
+            record,
+            received.get(instance_id),
+            papers[instance_id] if papers is not None else None,
+            failures.get(instance_id),
+        )
+        for instance_id, record in expected.items()
+    ]
+    by_paper: dict[str, list[_ScoredAnswer]] = defaultdict(list)
+    for answer in answers:
+        if answer.paper_id is not None:
+            by_paper[answer.paper_id].append(answer)
+    return {
+        **_prediction_summary(answers),
+        "per_instance": [answer.report() for answer in answers],
+        "per_paper": {
+            paper_id: _prediction_summary(group) for paper_id, group in by_paper.items()
+        },
+        "unscored_input_ids": sorted(papers.keys() - expected.keys())
+        if papers is not None
+        else [],
     }
