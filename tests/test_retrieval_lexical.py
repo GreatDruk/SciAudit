@@ -1,4 +1,44 @@
-from src.retrieval_lexical import tokenize
+import math
+
+import pytest
+
+from src.paper_loader import Block
+from src.retrieval_lexical import BM25Index, tokenize
+
+
+def test_bm25_matches_manual_okapi_calculation() -> None:
+    blocks = (
+        Block("a", "text", "accuracy accuracy held-out"),
+        Block("b", "text", "accuracy benchmark"),
+        Block("c", "text", "irrelevant"),
+    )
+    index = BM25Index(blocks, k1=1.5, b=0.75, metadata_weight=0)
+    idf = math.log(1 + (3 - 2 + 0.5) / (2 + 0.5))
+    term_a = idf * (2 * 2.5) / (2 + 1.5 * (0.25 + 0.75 * 3 / 2))
+    term_b = idf * (1 * 2.5) / (1 + 1.5 * (0.25 + 0.75 * 2 / 2))
+    assert index.scores(tokenize("accuracy accuracy")) == pytest.approx(
+        (term_a, term_b, 0)
+    )
+
+
+def test_bm25_missing_metadata_and_repetition() -> None:
+    blocks = (
+        Block(
+            "a",
+            "text",
+            "isolated",
+            section="benchmark benchmark benchmark",
+            label="benchmark",
+        ),
+        Block("b", "text", "isolated", section="benchmark"),
+        Block("c", "text", "benchmark"),
+    )
+    index = BM25Index(blocks, k1=1.5, b=0.75, metadata_weight=0.15)
+    score_a, score_b, score_c = index.scores(tokenize("benchmark"))
+    assert 0 < score_a == score_b < score_c
+    assert index.scores(tokenize("None")) == (0, 0, 0)
+    pure = BM25Index(blocks, k1=1.5, b=0.75, metadata_weight=0)
+    assert pure.scores(tokenize("benchmark"))[:2] == (0, 0)
 
 
 def test_scientific_tokenization_preserves_names_and_measured_values() -> None:
