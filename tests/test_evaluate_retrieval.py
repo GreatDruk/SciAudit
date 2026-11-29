@@ -203,7 +203,7 @@ def test_control_cli_only_searches_control_inputs(
             "--gold",
             str(gold_path),
             "--inputs",
-            "inputs.jsonl",
+            str(EXAMPLES / "inputs.jsonl"),
             "--split",
             "control",
             "--development-report",

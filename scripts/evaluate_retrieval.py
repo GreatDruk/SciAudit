@@ -3,11 +3,13 @@
 import argparse
 import json
 import math
+import subprocess
 import sys
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import asdict
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
 
@@ -30,6 +32,17 @@ from src.validation import (  # noqa: E402
 
 CUTOFFS = (1, 3, 5, 10, 20)
 CONTROL_PAPER = "melon"
+ALGORITHM_FILES = (
+    "scripts/evaluate_retrieval.py",
+    "src/evaluation.py",
+    "src/paper_loader.py",
+    "src/prep/lexical.py",
+    "src/retrieval.py",
+    "src/retrieval_dense.py",
+    "src/retrieval_lexical.py",
+    "src/retrieval_structure.py",
+    "src/validation.py",
+)
 
 
 def configurations(device: str, cache_dir: Path | None) -> dict[str, RetrievalConfig]:
@@ -59,6 +72,59 @@ def configuration_snapshot(configs: dict[str, RetrievalConfig]) -> JsonObject:
         "dense_model": E5_MODEL,
         "dense_revision": E5_REVISION,
         "ablations": ablations,
+    }
+
+
+def code_version(root: Path) -> JsonObject:
+    files = {
+        name: sha256((root / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        for name in ALGORITHM_FILES
+    }
+    try:
+        git = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        commit = git.stdout.strip() if git.returncode == 0 else None
+    except FileNotFoundError:
+        commit = None
+    return {
+        "git_commit": commit,
+        "algorithm_sha256": sha256(
+            json.dumps(files, sort_keys=True).encode()
+        ).hexdigest(),
+        "files": files,
+    }
+
+
+def data_provenance(
+    root: Path, inputs: Path, gold: Path, selected: list[PaperInput]
+) -> JsonObject:
+    lock_path = root / "data/papers/papers.lock"
+    lock = {}
+    lock_digest = None
+    if lock_path.is_file():
+        (record,) = read_records(lock_path, jsonl=False)
+        lock = record.data
+        lock_digest = sha256(lock_path.read_bytes()).hexdigest()
+    papers = {}
+    for article_path, paper_id in sorted(
+        {(item.claim.article_path, item.paper.paper_id) for item in selected}
+    ):
+        path = root / article_path
+        digest = sha256(path.read_bytes()).hexdigest()
+        if path.resolve() == lock_path.with_name(f"{paper_id}.json").resolve():
+            if paper_id in lock and digest != lock[paper_id]["output"]:
+                raise DataValidationError(f"{path}: differs from the frozen corpus")
+        papers[article_path] = {"paper_id": paper_id, "sha256": digest}
+    return {
+        "inputs_sha256": sha256(inputs.read_bytes()).hexdigest(),
+        "gold_sha256": sha256(gold.read_bytes()).hexdigest(),
+        "papers_lock_sha256": lock_digest,
+        "papers": papers,
     }
 
 
@@ -213,14 +279,18 @@ def main() -> int:
     try:
         configs = configurations(args.device, args.cache_dir)
         configuration = configuration_snapshot(configs)
-        if args.development_report is not None:
-            validate_development_report(args.development_report, configuration)
         examples = loader.load_inputs(args.inputs)
         gold = loader.schemas.read("annotation", args.gold)
         selected, evidence = select_cohort(examples, gold, args.split)
+        version = code_version(ROOT)
+        data = data_provenance(ROOT, args.inputs, args.gold, selected)
+        if args.development_report is not None:
+            validate_development_report(args.development_report, configuration)
         report = {
             "split": args.split,
             "configuration": configuration,
+            "code": version,
+            "data": data,
             "paper_ids": sorted({example.paper.paper_id for example in selected}),
             "instance_ids": list(evidence),
             "results": {
@@ -232,7 +302,7 @@ def main() -> int:
         print(f"Retrieval evaluation failed: {exc}", file=sys.stderr)
         return 1
 
-    print(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2, allow_nan=False))
     return 0
 
 
