@@ -89,6 +89,42 @@ def test_predictions_count_all_gold_and_group_by_paper() -> None:
     assert report["unscored_input_ids"] == ["e"]
 
 
+@pytest.mark.parametrize(
+    ("expected", "predicted", "exact"),
+    [
+        ((), (), True),
+        ((), ("1",), False),
+        (("1",), (), False),
+        (("1", "2"), ("2", "1"), True),
+    ],
+)
+def test_evidence_empty_sets_and_order(
+    expected: tuple[str, ...], predicted: tuple[str, ...], exact: bool
+) -> None:
+    report = score_predictions(
+        [annotation("a", "insufficient", *expected)],
+        [prediction("a", "insufficient", *predicted)],
+    )
+    assert report["per_instance"][0]["exact_evidence_set_match"] is exact
+    for group in ("micro", "macro"):
+        for score in report["evidence"][group].values():
+            assert score["value"] == int(exact)
+
+
+def test_missing_empty_evidence_case_never_scores_as_an_exact_match() -> None:
+    report = score_predictions(
+        [annotation("a", "insufficient"), annotation("b", "insufficient")],
+        [prediction("a", "insufficient")],
+    )
+    assert report["evidence"]["micro"]["f1"] == {
+        "numerator": 0,
+        "denominator": 0,
+        "value": 0,
+    }
+    assert report["evidence"]["macro"]["f1"]["value"] == 0.5
+    assert report["evidence"]["exact_set_match"]["value"] == 0.5
+
+
 def test_verdict_macro_f1_includes_predicted_only_classes() -> None:
     report = score_predictions(
         [annotation("a", "warranted", "1"), annotation("b", "warranted", "1")],
