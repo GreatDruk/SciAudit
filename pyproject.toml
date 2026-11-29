@@ -6,4 +6,7 @@ requires-python = ">=3.12,<3.13"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-markers = ["integration: checks the locally downloaded pinned arXiv papers"]
+markers = [
+    "integration: checks the locally downloaded pinned arXiv papers",
+    "embedding: uses the real pinned E5 model from the local cache",
+]
