@@ -5,6 +5,7 @@ import json
 import math
 import sys
 from dataclasses import asdict
+from decimal import Decimal
 from pathlib import Path
 from time import perf_counter
 
@@ -20,6 +21,7 @@ from src.validation import (  # noqa: E402
     DataValidationError,
     JsonObject,
     Record,
+    read_records,
     validate_instance_ids,
     validate_references,
 )
@@ -56,6 +58,18 @@ def configuration_snapshot(configs: dict[str, RetrievalConfig]) -> JsonObject:
         "dense_revision": E5_REVISION,
         "ablations": ablations,
     }
+
+
+def validate_development_report(path: Path, configuration: JsonObject) -> None:
+    (report,) = read_records(path, jsonl=False)
+    if report.data.get("split") != "development":
+        raise DataValidationError(f"{path}: expected a development benchmark report")
+    # The project JSON reader preserves non-integral numbers as Decimal.
+    expected = json.loads(json.dumps(configuration), parse_float=Decimal)
+    if report.data.get("configuration") != expected:
+        raise DataValidationError(
+            f"{path}: control configuration differs from development"
+        )
 
 
 def select_cohort(
@@ -155,19 +169,29 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inputs", type=Path, required=True)
     parser.add_argument("--gold", type=Path, required=True)
+    parser.add_argument(
+        "--split", choices=("development", "control"), default="development"
+    )
+    parser.add_argument(
+        "--development-report", type=Path, help="Lock control to these settings"
+    )
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--cache-dir", type=Path, help="Local Hugging Face Hub cache")
     args = parser.parse_args()
+    if (args.split == "control") != (args.development_report is not None):
+        parser.error("--development-report is required for control and only used there")
 
     loader = PaperLoader(ROOT)
     try:
         configs = configurations(args.device, args.cache_dir)
         configuration = configuration_snapshot(configs)
+        if args.development_report is not None:
+            validate_development_report(args.development_report, configuration)
         examples = loader.load_inputs(args.inputs)
         gold = loader.schemas.read("annotation", args.gold)
-        selected, evidence = select_cohort(examples, gold, "development")
+        selected, evidence = select_cohort(examples, gold, args.split)
         report = {
-            "split": "development",
+            "split": args.split,
             "configuration": configuration,
             "paper_ids": sorted({example.paper.paper_id for example in selected}),
             "instance_ids": list(evidence),
