@@ -1,6 +1,6 @@
 # SciAudit Student — шаблон для разметки научных статей
 
-Этот репозиторий сохраняет структуру, JSON-схемы и синтетические примеры учебного шаблона. Реализованы подготовка данных, загрузка статей, валидация и поиск evidence.
+Этот репозиторий сохраняет структуру, JSON-схемы и синтетические примеры учебного шаблона. Реализованы подготовка данных, загрузка статей, валидация, поиск evidence и оценка результатов.
 
 ## Задача
 
@@ -17,6 +17,7 @@
 - `src/validation.py` — контроль формата данных и существования ссылок на блоки `bid`.
 - `run.py` — единый CLI-запуск baseline/agent.
 - `scripts/validate.py`, `scripts/check_submission.py`, `scripts/score.py` — проверка данных, комплектности и метрик.
+- `src/evaluation.py`, `scripts/evaluate_retrieval.py` - метрики оценки и сравнение конфигураций retrieval.
 - `requirements.txt` — зависимости ваших реализаций.
 - `reports/report.md`, `reports/contributions.md` — исследовательский отчёт и личный вклад участников.
 - `tests/` — собственные тесты команды.
@@ -89,6 +90,22 @@ for candidate in result.candidates:
 
 Для dense и hybrid используется локальная модель E5. Настройки, режимы абляции, подготовка офлайн-кэша и запуск тестов описаны в [документации retrieval](docs/retrieval.md).
 
+## Оценка результатов
+
+### Вердикты и evidence
+
+```bash
+python scripts/score.py --gold data/examples/final_annotations.jsonl --pred data/examples/agent_raw.jsonl --inputs data/examples/inputs.jsonl
+python scripts/score.py --gold data/submission/final_annotations.jsonl --pred data/submission/agent_raw.jsonl
+```
+
+`score.py` выводит JSON с числителем, знаменателем и значением каждой метрики. Gold должен содержать независимо проверенные записи `final` со статусом `agreed` или `resolved`. С `--inputs` проверяются ссылки `bid`, добавляется статистика по статьям и перечисляются входы без gold. Для обеих версий обязательно передавать одинаковый набор gold при сравнении методов.
+
+- Accuracy равна числу верных вердиктов, делённому на число gold-записей. Матрица ошибок содержит gold по строкам и исход оценки по столбцам. Для каждого класса `TP` - совпадения на диагонали, `P = TP / число предсказаний класса`, `R = TP / число gold-ответов класса`, `F1 = 2TP / (число предсказаний + число gold-ответов)`. При нулевом знаменателе значение равно 0. Macro-F1 усредняет классы, встречающиеся в gold или predictions.
+- Для evidence `TP = |G ∩ P|`, где `G` и `P` - наборы `bid` из gold и prediction. Precision равна `TP / |P|`, recall - `TP / |G|`, F1 - `2TP / (|P| + |G|)`. Micro подставляет суммарные количества, macro усредняет метрики всех gold-записей. Exact set match - доля записей с равными наборами независимо от порядка `bid` и вердикта.
+- При двух пустых наборах в полученном ответе evidence precision, recall и F1 равны 1. Если пуст только один набор, все три равны 0. Для полностью пустых объединённых наборов micro равно 1, если каждый gold имеет полученный ответ с пустым evidence, иначе 0.
+- Пропуск (`missing`) и явный технический отказ (`technical_failure`) дают ошибку вердикта, нулевые метрики evidence на уровне claim и отсутствие exact match. Они учитываются в accuracy и macro evidence. Для явных отказов передайте `--failures` с JSONL-записями вида `{"instance_id":"demo_01","reason":"timeout"}`. Дубликаты, ID вне gold и одновременное наличие prediction и отказа для одного ID прерывают оценку.
+
 ## Ожидаемые команды запуска (реализуют студенты)
 
 ```bash
@@ -96,7 +113,6 @@ python -m pip install -r requirements.txt
 python run.py --method baseline --input data/submission/inputs.jsonl --output data/submission/llm_raw.jsonl
 python run.py --method agent --input data/submission/inputs.jsonl --output data/submission/agent_raw.jsonl
 python scripts/check_submission.py --data-dir data/submission
-python scripts/score.py --gold data/submission/final_annotations.jsonl --pred data/submission/agent_raw.jsonl
 ```
 
 Эти команды **не будут работать до написания соответствующего Python-кода**.
