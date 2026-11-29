@@ -1,6 +1,6 @@
 # SciAudit Student — шаблон для разметки научных статей
 
-Этот репозиторий сохраняет структуру, JSON-схемы и синтетические примеры учебного шаблона. Реализованы подготовка данных, загрузка статей и валидация.
+Этот репозиторий сохраняет структуру, JSON-схемы и синтетические примеры учебного шаблона. Реализованы подготовка данных, загрузка статей, валидация и поиск evidence.
 
 ## Задача
 
@@ -75,6 +75,19 @@ print(paper.get_block("b003").text)
 ```
 
 `loader.load_paper(article_path)` загружает отдельную статью. `loader.load_paper_for(claim)` дополнительно сверяет `paper_id`. Кэш принадлежит экземпляру загрузчика и различает версии по разрешённому пути. `claim.source_location` хранится отдельно от текста утверждения.
+
+## Поиск evidence
+
+```python
+from src.retrieval import RetrievalConfig, Retriever
+
+retriever = Retriever(RetrievalConfig(mode="bm25", metadata_weight=0))
+result = retriever.retrieve(example.paper, example.claim.text, top_k=5)
+for candidate in result.candidates:
+    print(candidate.block.bid, candidate.score)
+```
+
+Для dense и hybrid используется локальная модель E5. Настройки, режимы абляции, подготовка офлайн-кэша и запуск тестов описаны в [документации retrieval](docs/retrieval.md).
 
 ## Ожидаемые команды запуска (реализуют студенты)
 
