@@ -14,13 +14,14 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import RLock
 
-from .evaluation import VERDICTS
+from .evaluation import VERDICTS, rationale_changed
 from .paper_loader import PaperLoader, bids_by_instance
 from .prep.sources import PAPERS, write_atomic
 from .validation import DataValidationError, JsonObject, Record, read_records
 from .validation import validate_references, validate_schema
 
-MODES = ("manual",)
+MODES = ("manual", "review", "llm_corrected", "agent_corrected", "final")
+RAW_FILES = {"llm_corrected": "llm_raw", "agent_corrected": "agent_raw"}
 ANNOTATOR = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 
@@ -71,6 +72,23 @@ def merge_annotations(
         jsonl_data(sorted(records, key=lambda row: order[row.data["instance_id"]])),
     )
     return len(records)
+
+
+def correction_changes(
+    raw: JsonObject, verdict: str, bids: list[str], rationale: str
+) -> list[str]:
+    changes = []
+    if raw["verdict"] != verdict:
+        changes.append(f"verdict: {raw['verdict']} -> {verdict}")
+    if set(raw["predicted_eids"]) != set(bids):
+        removed = sorted(set(raw["predicted_eids"]) - set(bids))
+        added = sorted(set(bids) - set(raw["predicted_eids"]))
+        changes.append(
+            f"supporting_eids: removed {', '.join(removed) or '(none)'}; added {', '.join(added) or '(none)'}"
+        )
+    if rationale_changed(raw["rationale_short"], rationale):
+        changes.append("rationale: edited")
+    return changes
 
 
 class AnnotationSession:
@@ -136,7 +154,7 @@ class AnnotationSession:
             raise DataValidationError(
                 "annotator_id must use 1-64 lowercase letters, digits, '_' or '-'"
             )
-        if mode not in MODES:
+        if mode not in (*MODES, "review_blind"):
             raise DataValidationError("unknown annotation mode")
         return self.local_dir / f"annotator-{annotator}" / mode
 
@@ -153,6 +171,59 @@ class AnnotationSession:
             return read_records(path, jsonl=False)[0].data
         return None
 
+    def _source(self, kind: str, filename: str, instance_id: str) -> JsonObject | None:
+        path = self.records_dir / f"{filename}.jsonl"
+        if not path.is_file():
+            return None
+        records = self.loader.schemas.read(kind, path)
+        validate_references(kind, records, self.bids)
+        return next(
+            (r.data for r in records if r.data["instance_id"] == instance_id), None
+        )
+
+    def _workflow(
+        self, annotator: str, mode: str, instance_id: str
+    ) -> tuple[str, JsonObject]:
+        if mode == "manual":
+            return "form", {}
+        if mode in RAW_FILES:
+            filename = RAW_FILES[mode]
+            raw = self._source("prediction", filename, instance_id)
+            return (
+                ("form", {"raw": raw})
+                if raw
+                else (
+                    "unavailable",
+                    {"missing": f"{filename}.jsonl"},
+                )
+            )
+
+        author = self._source("annotation", "manual", instance_id)
+        if not author or author["method"] != "manual":
+            return "unavailable", {"missing": "manual.jsonl"}
+        if mode == "review":
+            if author["annotator_id"].casefold() == annotator:
+                return "unavailable", {"missing": "independent reviewer"}
+            blind = self._read(self._paths(annotator, "review_blind", instance_id)[1])
+            return (
+                ("review", {"author": author, "blind": blind})
+                if blind
+                else ("form", {})
+            )
+
+        review = self._source("review", "reviews", instance_id)
+        if not review or not review["source_checked"]:
+            return "unavailable", {"missing": "reviews.jsonl with source_checked"}
+        if review["author_id"] != author["annotator_id"] or (
+            review["reviewer_id"].casefold() == author["annotator_id"].casefold()
+        ):
+            raise DataValidationError(
+                "review must be by a second person for this manual record"
+            )
+        if annotator != author["annotator_id"].casefold():
+            return "unavailable", {"missing": "manual author as annotator_id"}
+        return "form", {"author": author, "review": review}
+
     def progress(self, annotator: str, mode: str) -> list[str]:
         if mode not in MODES:
             raise DataValidationError("unknown annotation mode")
@@ -167,11 +238,16 @@ class AnnotationSession:
             draft, saved = self._paths(annotator, mode, instance_id)
             claim = self.examples[instance_id].claim
             finished = self._read(saved)
+            phase, context = (
+                ("saved", {})
+                if finished
+                else self._workflow(annotator, mode, instance_id)
+            )
             return {
                 "claim": asdict(claim),
                 "translation": self.translations.get(instance_id),
-                "phase": "saved" if finished else "form",
-                "context": {},
+                "phase": phase,
+                "context": context,
                 "draft": self._read(draft),
                 "saved": finished,
                 "completed": self.progress(annotator, mode),
@@ -238,6 +314,7 @@ class AnnotationSession:
         method: str,
         instance_id: str,
         form: JsonObject,
+        context: JsonObject,
     ) -> JsonObject:
         if not form.get("time_confirmed") or form["minutes"] is None:
             raise DataValidationError("confirm the actual human time before finishing")
@@ -249,6 +326,20 @@ class AnnotationSession:
             form["rationale"].strip(),
         )
         reviewer, status, changes = None, "draft", []
+        if method in RAW_FILES:
+            reviewer = annotator
+            changes = correction_changes(context["raw"], verdict, bids, rationale)
+        elif method == "final":
+            review, author = context["review"], context["author"]
+            reviewer = review["reviewer_id"]
+            modified = verdict != author["verdict"] or set(bids) != set(
+                author["supporting_eids"]
+            )
+            if (modified or not review["agreed"]) and not form.get("resolved"):
+                raise DataValidationError(
+                    "confirm that the final decision was agreed with the reviewer"
+                )
+            status = "resolved" if modified or not review["agreed"] else "agreed"
         return {
             "instance_id": instance_id,
             "method": method,
@@ -261,6 +352,33 @@ class AnnotationSession:
             "changes_from_raw": changes,
             "review_status": status,
         }
+
+    @staticmethod
+    def _review(
+        annotator: str, instance_id: str, form: JsonObject, context: JsonObject
+    ) -> JsonObject:
+        if (
+            not form.get("source_checked")
+            or not form.get("note", "").strip()
+            or "agreed" not in form
+        ):
+            raise DataValidationError(
+                "record agreement, a note, and confirmation of checking the source"
+            )
+        record = {
+            "instance_id": instance_id,
+            "author_id": context["author"]["annotator_id"],
+            "reviewer_id": annotator,
+            "agreed": form["agreed"],
+            "source_checked": True,
+            "note": form["note"].strip(),
+        }
+        if not form["agreed"]:
+            record.update(
+                suggested_verdict=context["blind"]["verdict"],
+                suggested_eids=context["blind"]["supporting_eids"],
+            )
+        return record
 
     def save(
         self,
@@ -277,12 +395,23 @@ class AnnotationSession:
             draft, saved = self._paths(annotator, mode, instance_id)
             if saved.exists():
                 raise DataValidationError("this response is already finished")
+            phase, context = self._workflow(annotator, mode, instance_id)
+            if phase == "unavailable":
+                raise DataValidationError(
+                    f"workflow input missing: {context['missing']}"
+                )
             clean = self._form(instance_id, form)
             if not finish:
                 write_atomic(draft, json_data(clean))
                 return
-            kind = "annotation"
-            data = self._annotation(annotator, mode, instance_id, clean)
+            kind = "review" if phase == "review" else "annotation"
+            if kind == "review":
+                data = self._review(annotator, instance_id, clean, context)
+            else:
+                method = "manual" if mode == "review" else mode
+                data = self._annotation(annotator, method, instance_id, clean, context)
+                if mode == "review":
+                    saved = self._paths(annotator, "review_blind", instance_id)[1]
             validate_schema(self.loader.schemas.validator(kind), data, "annotation")
             validate_references(kind, (Record("annotation", data),), self.bids)
             write_new(saved, json_data(data))
@@ -294,7 +423,7 @@ class AnnotationSession:
             for instance_id in self.progress(annotator, mode):
                 path = self._paths(annotator, mode, instance_id)[1]
                 records.extend(read_records(path, jsonl=False))
-            kind = "annotation"
+            kind = "review" if mode == "review" else "annotation"
             for record in records:
                 validate_schema(
                     self.loader.schemas.validator(kind), record.data, record.location
