@@ -1,4 +1,7 @@
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 from threading import Thread
 from urllib.error import HTTPError, URLError
@@ -8,7 +11,7 @@ import pytest
 import pymupdf
 
 from scripts.annotate import AnnotationServer
-from src.annotation import AnnotationSession, merge_annotations
+from src.annotation import AnnotationSession, json_data, merge_annotations
 from src.paper_loader import PaperLoader
 from src.validation import DataValidationError
 
@@ -327,6 +330,268 @@ def test_loopback_serves_html_and_allows_same_origin_synthetic_workflow(
                 ]
                 == CLAIM
             )
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.fixture
+def final_session(tmp_path: Path) -> AnnotationSession:
+    author = "student_01"
+    source = json.loads(INPUTS.read_text(encoding="utf-8"))
+    manual = json.loads((EXAMPLES / "manual.jsonl").read_text(encoding="utf-8"))
+    review = json.loads((EXAMPLES / "reviews.jsonl").read_text(encoding="utf-8"))
+    claims = [CLAIM, "demo_02", "demo_03"]
+    reviews = [
+        {
+            **review,
+            "agreed": False,
+            "suggested_verdict": "contradicted",
+            "suggested_eids": ["b001", "b002"],
+            "note": "Check <strong>both blocks</strong>.",
+        },
+        {**review, "note": "Agreed after checking the source."},
+        {
+            **review,
+            "agreed": False,
+            "suggested_verdict": "insufficient",
+            "suggested_eids": [],
+            "note": "No evidence found.",
+        },
+    ]
+    for name, rows in {
+        "inputs": [source] * len(claims),
+        "manual": [manual] * len(claims),
+        "reviews": reviews,
+    }.items():
+        (tmp_path / f"{name}.jsonl").write_text(
+            "".join(
+                json.dumps({**record, "instance_id": claim}) + "\n"
+                for claim, record in zip(claims, rows, strict=True)
+            ),
+            encoding="utf-8",
+        )
+    for name in ("llm_raw.jsonl", "agent_raw.jsonl"):
+        shutil.copyfile(EXAMPLES / name, tmp_path / name)
+    app = session(tmp_path, tmp_path, tmp_path / "inputs.jsonl")
+    app.save(
+        author,
+        "final",
+        CLAIM,
+        {**ANSWER, "verdict": "overclaimed", "evidence": ["b004"]},
+        finish=False,
+    )
+    return app
+
+
+def test_annotation_rendering_offline(final_session: AnnotationSession) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is unavailable for the offline rendering check")
+    workflows = [
+        ("student_01", "final", CLAIM),
+        (ACTOR, "review", CLAIM),
+        ("student_01", "final", "demo_02"),
+        ("student_01", "final", "demo_03"),
+        (ACTOR, "manual", CLAIM),
+        (ACTOR, "llm_corrected", CLAIM),
+        (ACTOR, "agent_corrected", CLAIM),
+        (ACTOR, "llm_corrected", "demo_02"),
+        (ACTOR, "agent_corrected", "demo_02"),
+    ]
+    states = [
+        {"annotator": actor, "mode": mode, **final_session.state(actor, mode, claim)}
+        for actor, mode, claim in workflows
+    ]
+    final_session.save(ACTOR, "review", CLAIM, ANSWER, finish=True)
+    final_session.save(
+        ACTOR,
+        "review",
+        CLAIM,
+        {"agreed": False, "note": "Checked against the source.", "source_checked": True},
+        finish=True,
+    )
+    states.append(
+        {
+            "annotator": ACTOR,
+            "mode": "review",
+            **final_session.state(ACTOR, "review", CLAIM),
+        }
+    )
+
+    html = (ROOT / "scripts/annotation.html").read_text(encoding="utf-8")
+    script = html.split("<script>", 1)[1].split("</script>", 1)[0]
+    harness = """
+const nodes = new Map();
+function element() {
+  return {
+    value: "", classList: {toggle() {}}, addEventListener() {}, setAttribute() {},
+    get valueAsNumber() { return Number(this.value); },
+    replaceChildren() {}, append() {},
+    set innerHTML(value) { throw new Error("Expected text rendering"); }
+  };
+}
+global.document = {
+  getElementById(id) {
+    if (!nodes.has(id)) nodes.set(id, element());
+    return nodes.get(id);
+  },
+  createElement: element,
+  createTextNode: element,
+  createDocumentFragment: element
+};
+global.window = {addEventListener() {}};
+global.location = {protocol: "file:"};
+global.setInterval = () => {};
+"""
+    render = """
+const states = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+article = {paper_id: "SYNTH_P01"};
+catalog = {claims: states.map(state => state.claim)};
+const views = states.map(state => {
+  selected = {mode: state.mode, annotator: state.annotator};
+  applyState(state);
+  const context = el("context");
+  return {
+    text: context.textContent, hidden: context.hidden,
+    answerHidden: el("answer").hidden, form: formValues()
+  };
+});
+console.log(JSON.stringify(views));
+"""
+    result = subprocess.run(
+        [node, "-e", harness + script + render],
+        input=json_data(states).decode(),
+        capture_output=True,
+        check=False,
+        encoding="utf-8",
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    (
+        proposed, blind, absent, empty, manual, llm, agent, no_llm, no_agent, saved_review
+    ) = json.loads(result.stdout)
+    assert not proposed["hidden"]
+    assert proposed["text"].splitlines()[-1] == (
+        "Ревью · Расхождения · Предложенный вердикт: contradicted · "
+        "Предложенные Evidence ID: b001, b002 · Check <strong>both blocks</strong>."
+    )
+    assert proposed["form"]["verdict"] == "overclaimed"
+    assert proposed["form"]["evidence"] == ["b004"]
+    assert not proposed["form"]["resolved"]
+    assert blind["hidden"]
+    assert blind["text"] == ""
+    assert not absent["hidden"]
+    assert absent["text"].splitlines()[-1] == (
+        "Ревью · Согласие · Agreed after checking the source."
+    )
+    assert empty["text"].splitlines()[-1] == (
+        "Ревью · Расхождения · Предложенный вердикт: insufficient · No evidence found."
+    )
+    assert manual["hidden"] and manual["text"] == ""
+    for view in (manual, blind):
+        assert not view["answerHidden"]
+        assert view["form"]["verdict"] == view["form"]["rationale"] == ""
+        assert view["form"]["evidence"] == []
+    for view, state in zip((llm, agent), states[5:7], strict=True):
+        raw = state["context"]["raw"]
+        assert not view["answerHidden"]
+        assert view["form"]["verdict"] == raw["verdict"]
+        assert view["form"]["evidence"] == raw["predicted_eids"]
+        assert view["form"]["rationale"] == raw["rationale_short"]
+    for view, raw_file in ((no_llm, "llm_raw.jsonl"), (no_agent, "agent_raw.jsonl")):
+        assert not view["hidden"] and raw_file in view["text"]
+        assert view["answerHidden"]
+        assert view["form"]["verdict"] == "" and view["form"]["evidence"] == []
+    assert saved_review["text"] == "Сохранено · Расхождения · Checked against the source."
+    with pytest.raises(DataValidationError, match="agreed with the reviewer"):
+        final_session.save("student_01", "final", CLAIM, proposed["form"], finish=True)
+    final_session.save(
+        "student_01", "final", CLAIM, {**proposed["form"], "resolved": True}, finish=True
+    )
+    saved = json.loads(final_session.export("student_01", "final"))
+    assert saved["verdict"] == "overclaimed"
+    assert saved["supporting_eids"] == ["b004"]
+    assert saved["review_status"] == "resolved"
+
+
+def test_loopback_browser_renders_final_review(final_session: AnnotationSession) -> None:
+    # Point at a locally started WebDriver, e.g. geckodriver on port 4444.
+    port = os.environ.get("SCIAUDIT_WEBDRIVER_PORT")
+    if not port:
+        pytest.skip("Set SCIAUDIT_WEBDRIVER_PORT for a local WebDriver and browser")
+
+    def webdriver(method: str, path: str, data: dict | None = None):
+        request = Request(
+            f"http://127.0.0.1:{int(port)}{path}",
+            data=json.dumps(data).encode() if data is not None else None,
+            headers={"Content-Type": "application/json"},
+            method=method,
+        )
+        with urlopen(request, timeout=40) as response:
+            return json.load(response)["value"]
+
+    with AnnotationServer(0, final_session) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            driver = webdriver("POST", "/session", {"capabilities": {"alwaysMatch": {}}})
+            path = f"/session/{driver['sessionId']}"
+            try:
+                webdriver("POST", path + "/url", {"url": server.origin})
+                rendered = webdriver(
+                    "POST",
+                    path + "/execute/async",
+                    {
+                        "args": [],
+                        "script": """
+const done = arguments[0];
+(async () => {
+  const deadline = Date.now() + 5000;
+  while (!selected || switching) {
+    if (Date.now() > deadline) throw new Error("Annotation Tool did not start");
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  function visibleReview() {
+    const panel = el("context");
+    if (!panel.checkVisibility({visibilityProperty: true}) || panel.querySelector("strong")) {
+      throw new Error("Expected a visible plain-text review");
+    }
+    return panel.innerText.split("\\n").at(-1);
+  }
+  el("annotator").value = "student_01";
+  el("mode").value = "final";
+  await activate();
+  const proposed = visibleReview();
+  el("claim").value = "demo_02";
+  await activate();
+  const absent = visibleReview();
+  el("claim").value = "demo_01";
+  await activate();
+  await finish();
+  if (phase !== "form" || !el("status").classList.contains("error")) {
+    throw new Error("Final saved without explicit resolution");
+  }
+  el("resolved").click();
+  await finish();
+  if (phase !== "saved") throw new Error(el("status").textContent);
+  return {proposed, absent};
+})().then(done, error => done({error: String(error)}));
+""",
+                    },
+                )
+                assert "error" not in rendered, rendered
+                assert rendered["proposed"] == (
+                    "Ревью · Расхождения · Предложенный вердикт: contradicted · "
+                    "Предложенные Evidence ID: b001, b002 · Check <strong>both blocks</strong>."
+                )
+                assert rendered["absent"] == "Ревью · Согласие · Agreed after checking the source."
+                saved = json.loads(final_session.export("student_01", "final"))
+                assert saved["verdict"] == "overclaimed"
+                assert saved["supporting_eids"] == ["b004"]
+                assert saved["review_status"] == "resolved"
+            finally:
+                webdriver("DELETE", path)
         finally:
             server.shutdown()
             thread.join()

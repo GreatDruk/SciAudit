@@ -431,6 +431,16 @@ function recordText(record) {
   return [record.agreed ? "Согласие" : "Расхождения", record.note].join(" · ");
 }
 
+function finalReviewText(record) {
+  const suggestedEvidence = (record.suggested_eids || []).join(", ");
+  return [
+    record.agreed ? "Согласие" : "Расхождения",
+    record.suggested_verdict && "Предложенный вердикт: " + record.suggested_verdict,
+    suggestedEvidence && "Предложенные Evidence ID: " + suggestedEvidence,
+    record.note
+  ].filter(Boolean).join(" · ");
+}
+
 function applyState(data) {
   phase = data.phase;
   const context = el("context");
@@ -440,7 +450,7 @@ function applyState(data) {
   if (data.context.missing) rows.push(labels[data.context.missing] || data.context.missing);
   if (data.context.blind) rows.push("Ваш независимый ответ · " + recordText(data.context.blind));
   if (data.context.author) rows.push("Ответ автора · " + recordText(data.context.author));
-  if (data.context.review) rows.push("Ревью · " + recordText(data.context.review));
+  if (data.context.review) rows.push("Ревью · " + finalReviewText(data.context.review));
   context.textContent = rows.join("\n");
   context.hidden = !rows.length;
   el("answer").hidden = phase !== "form";
