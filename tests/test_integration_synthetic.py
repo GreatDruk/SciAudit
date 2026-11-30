@@ -22,6 +22,7 @@ from run import (
     SELF_CHECK_PROMPT,
     VERIFICATION_PROMPT,
 )
+from src.self_check import with_query_limit
 from src.annotation import AnnotationSession, json_data
 from src.paper_loader import PaperLoader
 
@@ -160,10 +161,10 @@ def loopback(tmp_path, monkeypatch):
     prediction = {**json.loads(EXAMPLE_ANSWER), "predicted_eids": ["b004"]}
     answers = {
         BASELINE_PROMPT: json.loads(EXAMPLE_ANSWER),
-        ANALYSIS_PROMPT: json.loads(EXAMPLE_ANALYSIS),
+        with_query_limit(ANALYSIS_PROMPT, 4): json.loads(EXAMPLE_ANALYSIS),
         VERIFICATION_PROMPT: prediction,
         ASSESSMENT_PROMPT: prediction,
-        SELF_CHECK_PROMPT: {
+        with_query_limit(SELF_CHECK_PROMPT, 4): {
             "prediction": prediction,
             "review_reason": "Look for the scope limitation.",
             "search_queries": ["synthetic experiments other datasets"],
@@ -217,7 +218,10 @@ def loopback(tmp_path, monkeypatch):
 
 def test_configured_loopback_routes_both_methods(tmp_path, loopback):
     config, requests = loopback
-    agent_prompts = (ANALYSIS_PROMPT, VERIFICATION_PROMPT, ASSESSMENT_PROMPT, SELF_CHECK_PROMPT)
+    agent_prompts = (
+        with_query_limit(ANALYSIS_PROMPT, 4), VERIFICATION_PROMPT, ASSESSMENT_PROMPT,
+        with_query_limit(SELF_CHECK_PROMPT, 4),
+    )
     for method, name, flags, stages, prompts in (
         ("baseline", "llm_raw", (), ("baseline",), (BASELINE_PROMPT,)),
         ("agent", "agent_raw", (), (*AGENT_STAGES, "iterative_retrieval", "final_verification"),

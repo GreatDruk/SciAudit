@@ -22,7 +22,12 @@ from src.llm import (
 )
 from src.paper_loader import PaperLoader
 from src.run_files import validate_outcome
-from src.self_check import ASSESSMENT_PROMPT, SELF_CHECK_PROMPT, comparison_stage
+from src.self_check import (
+    ASSESSMENT_PROMPT,
+    SELF_CHECK_PROMPT,
+    comparison_stage,
+    with_query_limit,
+)
 from src.validation import parse_json_object
 from tests.test_agent_tracer import ANALYSIS, bm25
 
@@ -136,7 +141,7 @@ def test_blind_assessment_receives_claim_and_candidates_without_preliminary(
     assert not any("instance_id" in block for block in blind["blocks"])
 
     compare_system, compare_user = client.calls[3]
-    assert compare_system.content == SELF_CHECK_PROMPT
+    assert compare_system.content == with_query_limit(SELF_CHECK_PROMPT, 4)
     compared = json.loads(compare_user.content)
     assert set(compared) == {"claim", "preliminary", "assessment", "blocks"}
     assert compared["preliminary"] == json.loads(preliminary)

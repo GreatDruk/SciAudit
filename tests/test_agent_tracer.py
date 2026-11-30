@@ -10,6 +10,7 @@ import run as runner
 from run import EXAMPLE_ANSWER, EXAMPLE_INPUT, METHODS, ROOT, Config, RunPaths
 from scripts.score import read_failures
 from src.agent import ANALYSIS_PROMPT, VERIFICATION_PROMPT, run_agent
+from src.self_check import with_query_limit
 from src.llm import (
     Completion,
     FailureOutcome,
@@ -118,7 +119,7 @@ def test_analysis_sees_only_claim_text_and_verification_gets_analysis_and_rules(
     (analysis_system, analysis_user), (verification_system, verification_user) = (
         client.calls
     )
-    assert analysis_system.content == ANALYSIS_PROMPT
+    assert analysis_system.content == with_query_limit(ANALYSIS_PROMPT, 4)
     assert (analysis_system.role, analysis_user.role) == ("system", "user")
     assert set(json.loads(analysis_user.content)) == {"claim"}
     assert json.loads(analysis_user.content)["claim"] == example.claim.text
@@ -569,3 +570,10 @@ def test_journal_stages_are_bound_to_the_method(example, loader) -> None:
     for trace, method in ((lone, "agent"), (journal(result), "baseline"), (doubled, "agent")):
         with pytest.raises(RunError, match="invalid_checkpoint_trace"):
             check(trace, method)
+
+
+@pytest.mark.parametrize("limit", (1, 4))
+def test_query_limit_is_stated_in_the_prompt(example, loader, limit) -> None:
+    _, client = run(example, loader, [ANALYSIS, EXAMPLE_ANSWER], max_queries=limit)
+    system = client.calls[0][0].content
+    assert f"at most {limit} entries in search_queries" in system

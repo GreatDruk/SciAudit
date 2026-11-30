@@ -24,6 +24,7 @@ from src.approval import (
     verify_paper,
 )
 from src.paper_loader import Claim, PaperLoader
+from src.self_check import with_query_limit
 from src.routing import RoutingError, route_records
 from src.run_config import Config, build_identity
 from src.run_files import RunError, fingerprint
@@ -409,9 +410,9 @@ class _Stub(BaseHTTPRequestHandler):
         request = json.loads(body)
         type(self).requests.append(request)
         scripted = {
-            runner.ANALYSIS_PROMPT: runner.EXAMPLE_ANALYSIS,
+            with_query_limit(runner.ANALYSIS_PROMPT, 4): runner.EXAMPLE_ANALYSIS,
             runner.ASSESSMENT_PROMPT: runner.EXAMPLE_ASSESSMENT,
-            runner.SELF_CHECK_PROMPT: runner.EXAMPLE_SELF_CHECK,
+            with_query_limit(runner.SELF_CHECK_PROMPT, 4): runner.EXAMPLE_SELF_CHECK,
         }
         payload = json.dumps(
             {

@@ -26,6 +26,7 @@ from .self_check import (
     comparison_stage,
     keep_preliminary,
     normalize_queries,
+    with_query_limit,
 )
 from .validation import (
     DataValidationError,
@@ -91,7 +92,7 @@ def _analysis_stage(
     example: PaperInput, completion: Completion, max_queries: int
 ) -> StageOutcome:
     stage = completion.request(
-        ANALYSIS_PROMPT,
+        with_query_limit(ANALYSIS_PROMPT, max_queries),
         {"claim": example.claim.text},
         stage="analysis",
         call_type="secondary_call",
