@@ -30,6 +30,7 @@ from .llm_http import (
     read_attempt,
     retry_after_seconds,
 )
+from .mistral_metadata import build_request_metadata
 from .paper_loader import Block
 from .run_files import json_text
 from .validation import (
@@ -91,6 +92,7 @@ class LLMClient(Protocol):
         max_tokens: int,
         response_format_json: bool,
         seed: int | None = None,
+        call_type: CallType = "main_call",
     ) -> PreparedRequest: ...
 
     def send(
@@ -272,6 +274,9 @@ class _ChatClient(LLMClient):
     _supports_json_mode: bool
     _allow_json_fallback: bool
 
+    def _request_metadata(self, call_type: CallType) -> dict[str, str] | None:
+        return None
+
     def prepare(
         self,
         messages: Sequence[Message],
@@ -280,6 +285,7 @@ class _ChatClient(LLMClient):
         max_tokens: int,
         response_format_json: bool,
         seed: int | None = None,
+        call_type: CallType = "main_call",
     ) -> PreparedRequest:
         if type(temperature) not in (int, float) or not 0 <= temperature <= 2:
             raise ValueError("temperature must be in [0, 2]")
@@ -319,6 +325,9 @@ class _ChatClient(LLMClient):
             else:
                 raise LLMError("JSON mode is unavailable and fallback is disabled")
 
+        metadata = self._request_metadata(call_type)
+        if metadata is not None:
+            payload["metadata"] = metadata
         return PreparedRequest(messages, json_text(payload).encode("utf-8"), settings)
 
     def complete(
@@ -337,6 +346,7 @@ class _ChatClient(LLMClient):
             max_tokens=max_tokens,
             response_format_json=response_format_json,
             seed=seed,
+            call_type=call_type,
         )
         return self.send(request, call_type=call_type)
 
@@ -422,6 +432,12 @@ class OpenAIClient(_ChatClient):
         self._sleep = sleep
         self._clock = clock
         self._wall_clock = wall_clock
+
+    def _request_metadata(self, call_type: CallType) -> dict[str, str] | None:
+        # Part of the request body, so the context budget counts it too.
+        if self._backend != "mistral":
+            return None
+        return build_request_metadata(call_type=call_type)
 
     @property
     def backend(self) -> str:
@@ -698,13 +714,16 @@ class Completion:
         ):
             raise ValueError("framing_allowance_tokens must be a nonnegative integer")
 
-    def _prepare(self, prompt: str, payload: JsonObject) -> PreparedRequest:
+    def _prepare(
+        self, prompt: str, payload: JsonObject, call_type: CallType
+    ) -> PreparedRequest:
         return self.client.prepare(
             stage_messages(prompt, payload),
             temperature=self.temperature,
             max_tokens=self.max_tokens,
             response_format_json=self.response_format_json,
             seed=self.seed,
+            call_type=call_type,
         )
 
     def _budget(self, request: PreparedRequest) -> ContextBudget:
@@ -730,7 +749,9 @@ class Completion:
 
         def budget_for(selected: tuple[Block, ...]) -> ContextBudget:
             return self._budget(
-                self._prepare(prompt, {**payload, "blocks": block_payload(selected)})
+                self._prepare(
+                    prompt, {**payload, "blocks": block_payload(selected)}, call_type
+                )
             )
 
         trace = StageTrace(stage, call_type=call_type)
@@ -775,7 +796,7 @@ class Completion:
     ) -> StageOutcome:
         trace = StageTrace(stage, call_type=call_type)
         try:
-            request = self._prepare(prompt, payload)
+            request = self._prepare(prompt, payload, call_type)
             budget = self._budget(request)
             trace = replace(trace, budget=budget)
             if not budget.fits:

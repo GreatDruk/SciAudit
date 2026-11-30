@@ -160,6 +160,7 @@ class Method:
 
 
 SHARED_SOURCES = (
+    "src/mistral_metadata.py",
     "run.py",
     "src/run_config.py",
     "src/run_files.py",

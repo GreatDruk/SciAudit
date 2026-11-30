@@ -949,3 +949,25 @@ def test_connection_loss_before_response_bytes_still_retries(
     assert isinstance(result, StageFailure)
     assert result.reason == "transport_error"
     assert result.trace.transport_attempts == 2
+
+
+def test_mistral_backend_sends_call_metadata_in_the_counted_body(make_client) -> None:
+    stub = Stub(envelope(), envelope())
+    client = make_client(stub, backend="mistral")
+    settings = {"temperature": 0, "max_tokens": 32, "response_format_json": False}
+    for call_type in ("main_call", "secondary_call"):
+        request = client.prepare((), **settings, call_type=call_type)
+        client.send(request, call_type=call_type)
+        assert stub.requests[-1] == json.loads(request.body)
+        assert stub.requests[-1]["metadata"] == {
+            "call_type": call_type,
+            "call_source": "vibe_code",
+        }
+
+
+def test_other_backends_send_no_metadata(make_client) -> None:
+    stub = Stub(envelope())
+    make_client(stub, backend="openai").complete(
+        (), temperature=0, max_tokens=32, response_format_json=False
+    )
+    assert "metadata" not in stub.requests[-1]
