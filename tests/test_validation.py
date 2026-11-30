@@ -271,3 +271,11 @@ def test_text_schema_rejection_is_distinct_from_parsing(tmp_path: Path) -> None:
     assert str(text_error.value) == str(file_error.value)
     assert str(text_error.value).startswith(f"{path}:1: $: Additional properties")
     assert "predicted_eids" in str(text_error.value)
+
+
+def test_text_reports_exact_position_in_malformed_crlf_json() -> None:
+    with pytest.raises(DataValidationError) as error:
+        parse_json_object(
+            '{\r\n  "first": 1,\r\n  "second": }\r\n', location="model response"
+        )
+    assert str(error.value) == "model response:3:13: invalid JSON: Expecting value"
