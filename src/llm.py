@@ -1,14 +1,35 @@
 """Shared client protocol and one-call structured stage execution."""
 
 import json
+import os
 import re
+import socket
+import time
 from collections import deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from http.client import HTTPException, IncompleteRead
+from math import isfinite
 from typing import Literal, Protocol
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
 
+from .llm_http import (
+    InvalidBodyFraming,
+    OpenRequest,
+    chat_endpoint,
+    make_opener,
+    read_attempt,
+    retry_after_seconds,
+)
 from .run_files import json_text
-from .validation import DataValidationError, JsonObject, Record, parse_json_object
+from .validation import (
+    DataValidationError,
+    JsonObject,
+    Record,
+    _unique_object,
+    parse_json_object,
+)
 
 
 @dataclass(frozen=True)
@@ -21,6 +42,13 @@ CallType = Literal["main_call", "secondary_call"]
 
 
 @dataclass(frozen=True)
+class RequestSettings:
+    seed_supported: bool
+    seed_sent: int | None
+    structured_output: Literal["disabled", "json_object", "fallback"]
+
+
+@dataclass(frozen=True)
 class LLMResponse:
     text: str
     model: str
@@ -30,6 +58,9 @@ class LLMResponse:
     finish_reason: str | None = None
     transport_attempts: int = 1
     attempt_latencies_s: tuple[float, ...] = ()
+    total_latency_s: float | None = None
+    total_tokens: int | None = None
+    request_settings: RequestSettings | None = None
 
 
 class LLMClient(Protocol):
@@ -56,6 +87,12 @@ _LLM_ERROR_CODES = frozenset(
         "timeout",
         "http_error",
         "invalid_provider_response",
+        "credential_echo",
+        "invalid_choice_count",
+        "invalid_message_content",
+        "unexpected_tool_calls",
+        "invalid_finish_reason",
+        "truncated_response",
     }
 )
 
@@ -72,15 +109,375 @@ class LLMError(Exception):
         transport_attempts: int = 0,
         attempt_latencies_s: tuple[float, ...] = (),
         response: LLMResponse | None = None,
+        total_latency_s: float | None = None,
+        request_settings: RequestSettings | None = None,
     ) -> None:
         super().__init__(message)
         self.transport_attempts = transport_attempts
         self.attempt_latencies_s = attempt_latencies_s
         self.response = response
+        self.total_latency_s = total_latency_s
+        self.request_settings = request_settings
 
 
 class LLMTransportError(LLMError):
     reason = "transport_error"
+
+
+_MAX_RETRIES = 5
+_MAX_RETRY_DELAY_S = 60.0
+_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+_JSON_STRING = re.compile(r'"(?:[^"\\]++|\\.)*+"', re.DOTALL)
+_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|(.))", re.DOTALL)
+_REDACTED = "[REDACTED]"
+
+
+class _ProviderFailure(ValueError):
+    def __init__(self, reason: str, response: LLMResponse | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.response = response
+
+
+def _has_credential_echo(text: str, key: str, *, nested: bool) -> bool:
+    # Scan string tokens so complete strings in a truncated answer are checked too.
+    if key in text:
+        return True
+    if "\\" not in text:
+        return False
+    unescaped = _ESCAPE.sub(
+        lambda match: chr(int(match[1], 16)) if match[1] else match[2], text
+    )
+    if key in unescaped:
+        return True
+    for match in _JSON_STRING.finditer(text):
+        literal = match[0]
+        if "\\" not in literal:
+            continue
+        try:
+            decoded = json.loads(literal)
+        except ValueError:
+            continue
+        # The provider's envelope can carry the scientific JSON as a string.
+        if key in decoded or (
+            nested and _has_credential_echo(decoded, key, nested=False)
+        ):
+            return True
+    return False
+
+
+def _credential_echo() -> _ProviderFailure:
+    return _ProviderFailure("credential_echo", LLMResponse(_REDACTED, _REDACTED))
+
+
+def _provider_float(literal: str) -> float:
+    number = float(literal)
+    if not isfinite(number):
+        raise ValueError
+    return number
+
+
+def _provider_response(body: bytes, key: str) -> LLMResponse:
+    if key.encode("ascii") in body:
+        raise _credential_echo()
+    text = body.decode("utf-8")
+    if _has_credential_echo(text, key, nested=True):
+        raise _credential_echo()
+    # Preserve the provider's numeric types for usage validation. The scientific
+    # JSON parser intentionally normalizes integral floats for schema validation.
+    data = json.loads(
+        text,
+        object_pairs_hook=_unique_object,
+        parse_float=_provider_float,
+        parse_constant=_provider_float,
+    )
+    if not isinstance(data, dict):
+        raise TypeError
+    choices = data.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1:
+        raise _ProviderFailure("invalid_choice_count")
+    (choice,) = choices
+    if not isinstance(choice, dict) or not isinstance(choice.get("message"), dict):
+        raise _ProviderFailure("invalid_message_content")
+    message = choice["message"]
+    content = message.get("content")
+    tool_calls = message.get("tool_calls")
+    if (tool_calls is not None and tool_calls != []) or message.get(
+        "function_call"
+    ) is not None:
+        raise _ProviderFailure("unexpected_tool_calls")
+    if message.get("refusal") is not None or message.get("audio") is not None:
+        raise _ProviderFailure("invalid_message_content")
+    finish_reason = choice.get("finish_reason")
+    if content is None and finish_reason == "length":
+        content = ""
+    if not isinstance(content, str):
+        raise _ProviderFailure("invalid_message_content")
+    model = data["model"]
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError
+
+    usage = data.get("usage")
+    if usage is None:
+        usage = {}
+    if not isinstance(usage, dict):
+        raise TypeError
+    prompt = usage.get("prompt_tokens")
+    completion = usage.get("completion_tokens")
+    total = usage.get("total_tokens")
+    if any(
+        value is not None and (type(value) is not int or value < 0)
+        for value in (prompt, completion, total)
+    ):
+        raise ValueError
+
+    response = LLMResponse(
+        text=content,
+        model=model,
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=total,
+        finish_reason=finish_reason if isinstance(finish_reason, str) else None,
+    )
+    # Only a normal stop can publish a prediction.
+    if finish_reason == "length":
+        raise _ProviderFailure("truncated_response", response)
+    if finish_reason != "stop":
+        raise _ProviderFailure("invalid_finish_reason", response)
+    return response
+
+
+class OpenAIClient:
+    """Chat completions transport for a configured OpenAI-compatible backend.
+
+    The runner supplies generation settings through Completion. Capability
+    flags are explicit, since compatibility alone implies neither seed nor JSON
+    mode support. An injected opener must raise HTTPError for non-2xx responses.
+    """
+
+    def __init__(
+        self,
+        *,
+        backend: str,
+        model: str,
+        base_url: str,
+        api_key_env: str = "SCIAUDIT_API_KEY",
+        timeout_s: float = 60.0,
+        retries: int = 2,
+        max_retry_delay_s: float = _MAX_RETRY_DELAY_S,
+        max_response_bytes: int = _MAX_RESPONSE_BYTES,
+        supports_seed: bool = False,
+        supports_json_mode: bool = True,
+        allow_json_fallback: bool = False,
+        proxies: Mapping[str, str] | None = None,
+        opener: OpenRequest | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
+    ) -> None:
+        if (
+            not isinstance(backend, str)
+            or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", backend)
+            or backend.casefold() == "fake"
+        ):
+            raise ValueError("invalid provider backend")
+        if (
+            not isinstance(model, str)
+            or not model.strip()
+            or re.search(r"[\x00-\x1f\x7f]", model)
+        ):
+            raise ValueError("invalid model")
+        if not isinstance(api_key_env, str) or not re.fullmatch(
+            r"[a-zA-Z_][a-zA-Z0-9_]*", api_key_env
+        ):
+            raise ValueError("invalid API key environment variable name")
+        if type(timeout_s) not in (int, float) or not 0 < timeout_s < float("inf"):
+            raise ValueError("timeout_s must be finite and positive")
+        if type(retries) is not int or not 0 <= retries <= _MAX_RETRIES:
+            raise ValueError(f"retries must be in [0, {_MAX_RETRIES}]")
+        if type(max_retry_delay_s) not in (int, float) or not (
+            0 <= max_retry_delay_s <= _MAX_RETRY_DELAY_S
+        ):
+            raise ValueError(f"max_retry_delay_s must be in [0, {_MAX_RETRY_DELAY_S}]")
+        if type(max_response_bytes) is not int or not (
+            1 <= max_response_bytes <= _MAX_RESPONSE_BYTES
+        ):
+            raise ValueError(
+                f"max_response_bytes must be in [1, {_MAX_RESPONSE_BYTES}]"
+            )
+        if any(
+            type(flag) is not bool
+            for flag in (supports_seed, supports_json_mode, allow_json_fallback)
+        ):
+            raise ValueError(
+                "provider capability and fallback settings must be boolean"
+            )
+
+        self._url = chat_endpoint(base_url)
+        self._backend = backend
+        self._model = model
+        self._api_key_env = api_key_env
+        self._timeout_s = timeout_s
+        self._retries = retries
+        self._max_retry_delay_s = max_retry_delay_s
+        self._max_response_bytes = max_response_bytes
+        self._supports_seed = supports_seed
+        self._supports_json_mode = supports_json_mode
+        self._allow_json_fallback = allow_json_fallback
+        self._open = make_opener(proxies) if opener is None else opener
+        self._sleep = sleep
+        self._clock = clock
+        self._wall_clock = wall_clock
+
+    @property
+    def backend(self) -> str:
+        return self._backend
+
+    def complete(
+        self,
+        messages: Sequence[Message],
+        *,
+        temperature: float,
+        max_tokens: int,
+        response_format_json: bool,
+        seed: int | None = None,
+        call_type: CallType = "main_call",
+    ) -> LLMResponse:
+        if type(temperature) not in (int, float) or not 0 <= temperature <= 2:
+            raise ValueError("temperature must be in [0, 2]")
+        if type(max_tokens) is not int or max_tokens < 1:
+            raise ValueError("max_tokens must be a positive integer")
+        if seed is not None and type(seed) is not int:
+            raise ValueError("seed must be an integer")
+        if type(response_format_json) is not bool:
+            raise ValueError("response_format_json must be a boolean")
+
+        settings = RequestSettings(
+            seed_supported=self._supports_seed,
+            seed_sent=seed if self._supports_seed else None,
+            structured_output="disabled",
+        )
+        payload: JsonObject = {
+            "model": self._model,
+            "messages": [
+                {"role": message.role, "content": message.content}
+                for message in messages
+            ],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if settings.seed_sent is not None:
+            payload["seed"] = settings.seed_sent
+        if response_format_json:
+            if self._supports_json_mode:
+                payload["response_format"] = {"type": "json_object"}
+                settings = replace(settings, structured_output="json_object")
+            elif self._allow_json_fallback:
+                settings = replace(settings, structured_output="fallback")
+            else:
+                raise LLMError("JSON mode is unavailable and fallback is disabled")
+
+        result = self._send(json_text(payload).encode("utf-8"), settings)
+        # Raise outside the scope that handles credentials and provider exceptions.
+        if isinstance(result, LLMError):
+            raise result
+        return result
+
+    def _send(
+        self, payload: bytes, settings: RequestSettings
+    ) -> LLMResponse | LLMError:
+        key = os.environ.get(self._api_key_env, "")
+        if not re.fullmatch(r"[!-~]+", key):
+            return LLMError("API key is missing or invalid", request_settings=settings)
+
+        started = self._clock()
+        latencies = []
+        failed_response = None
+        error_class = LLMTransportError
+        for attempt in range(self._retries + 1):
+            attempt_started = self._clock()
+            retryable = False
+            retry_after = None
+            try:
+                request = Request(
+                    self._url,
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                )
+                request.add_unredirected_header("Authorization", f"Bearer {key}")
+                body = read_attempt(
+                    self._open,
+                    request,
+                    max_bytes=self._max_response_bytes,
+                    deadline=attempt_started + self._timeout_s,
+                    clock=self._clock,
+                )
+            except HTTPError as exc:
+                reason = "http_error"
+                status = exc.code
+                retryable = status == 429 or 500 <= status < 600
+                if retryable:
+                    retry_after = retry_after_seconds(
+                        exc.headers, now=self._wall_clock(), cap=self._max_retry_delay_s
+                    )
+            except InvalidBodyFraming:
+                reason = "invalid_provider_response"
+                error_class = LLMError
+            except (HTTPException, OSError, ValueError, OverflowError) as exc:
+                cause = exc.reason if isinstance(exc, URLError) else exc
+                retryable = isinstance(
+                    cause, (TimeoutError, ConnectionResetError, IncompleteRead)
+                ) or (
+                    isinstance(cause, socket.gaierror)
+                    and cause.errno == socket.EAI_AGAIN
+                )
+                reason = (
+                    "timeout" if isinstance(cause, TimeoutError) else "transport_error"
+                )
+            else:
+                finished = self._clock()
+                latencies.append(finished - attempt_started)
+                try:
+                    if len(body) > self._max_response_bytes:
+                        raise ValueError
+                    response = _provider_response(body, key)
+                except _ProviderFailure as exc:
+                    reason, failed_response = exc.reason, exc.response
+                except (KeyError, TypeError, ValueError, RecursionError):
+                    reason = "invalid_provider_response"
+                else:
+                    return replace(
+                        response,
+                        latency_s=latencies[-1],
+                        total_latency_s=finished - started,
+                        transport_attempts=len(latencies),
+                        attempt_latencies_s=tuple(latencies),
+                        request_settings=settings,
+                    )
+                error_class = LLMError
+                break
+
+            finished = self._clock()
+            latencies.append(finished - attempt_started)
+            if not retryable or attempt == self._retries:
+                break
+            # Total scheduled sleep cannot exceed retries * max_retry_delay_s.
+            delay = min(2**attempt, self._max_retry_delay_s)
+            self._sleep(delay if retry_after is None else retry_after)
+
+        accounting = {
+            "transport_attempts": len(latencies),
+            "attempt_latencies_s": tuple(latencies),
+            "total_latency_s": finished - started,
+            "request_settings": settings,
+        }
+        if failed_response is not None:
+            failed_response = replace(
+                failed_response, latency_s=latencies[-1], **accounting
+            )
+        error = error_class(reason, response=failed_response, **accounting)
+        error.reason = reason
+        return error
 
 
 class FakeClient:
@@ -111,10 +508,25 @@ class FakeClient:
             raise LLMError("FakeClient script exhausted")
         result = self.scripted.popleft()
         if isinstance(result, LLMError):
-            raise result
-        if isinstance(result, str):
-            return LLMResponse(result, model="fake", transport_attempts=0)
-        return result
+            response = _fake_response(result.response) if result.response else None
+            error_class = (
+                LLMTransportError if isinstance(result, LLMTransportError) else LLMError
+            )
+            error = error_class("scripted fake failure", response=response)
+            error.reason = result.reason
+            raise error
+        return _fake_response(result)
+
+
+def _fake_response(response: str | LLMResponse) -> LLMResponse:
+    if isinstance(response, str):
+        return LLMResponse(response, model="fake", transport_attempts=0)
+    return LLMResponse(
+        response.text,
+        model="fake",
+        finish_reason=response.finish_reason,
+        transport_attempts=0,
+    )
 
 
 def stage_messages(prompt: str, payload: JsonObject) -> tuple[Message, Message]:
@@ -153,6 +565,8 @@ class StageTrace:
     transport_attempts: int = 0
     attempt_latencies_s: tuple[float, ...] = ()
     repairs: tuple[str, ...] = ()
+    total_latency_s: float | None = None
+    request_settings: RequestSettings | None = None
 
 
 @dataclass(frozen=True)
@@ -203,6 +617,12 @@ class Completion:
     seed: int | None = None
     response_format_json: bool = True
 
+    def __post_init__(self) -> None:
+        for field in ("max_tokens", "context_budget_tokens"):
+            value = getattr(self, field)
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{field} must be a positive integer")
+
     def request(
         self,
         prompt: str,
@@ -236,6 +656,8 @@ class Completion:
                 response=exc.response,
                 transport_attempts=exc.transport_attempts,
                 attempt_latencies_s=exc.attempt_latencies_s,
+                total_latency_s=exc.total_latency_s,
+                request_settings=exc.request_settings,
             )
             reason = exc.reason
             if type(reason) is not str or reason not in _LLM_ERROR_CODES:
@@ -247,6 +669,8 @@ class Completion:
             response=response,
             transport_attempts=response.transport_attempts,
             attempt_latencies_s=response.attempt_latencies_s,
+            total_latency_s=response.total_latency_s,
+            request_settings=response.request_settings,
         )
         if response.finish_reason == "length":
             return StageFailure("truncated_response", trace)

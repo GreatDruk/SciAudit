@@ -7,6 +7,7 @@ import sys
 from dataclasses import replace
 from decimal import Decimal
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -32,6 +33,7 @@ from src.llm import (
     LLMError,
     LLMResponse,
     LLMTransportError,
+    OpenAIClient,
     PredictionOutcome,
     StageFailure,
     StageSuccess,
@@ -152,8 +154,41 @@ def test_technical_failures_are_distinct_and_do_not_retry(
     assert isinstance(result, FailureOutcome)
     assert result.reason == reason
     assert result.failure.trace.content_calls == len(client.calls) == 1
-    if isinstance(answer, LLMTransportError):
-        assert result.failure.trace.transport_attempts == 2
+    assert result.failure.trace.transport_attempts == 0
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("refusal", "", "invalid_message_content"),
+        ("audio", {}, "invalid_message_content"),
+        ("function_call", {}, "unexpected_tool_calls"),
+    ],
+)
+@pytest.mark.parametrize("send_null", [False, True])
+def test_baseline_accepts_only_text_message(
+    loader, monkeypatch, field, value, reason, send_null
+):
+    (example,) = loader.load_inputs(EXAMPLE_INPUT)
+    message = {"content": EXAMPLE_ANSWER, field: None if send_null else value}
+    body = json.dumps(
+        {"model": "stub", "choices": [{"message": message, "finish_reason": "stop"}]}
+    ).encode()
+    monkeypatch.setenv("SCIAUDIT_TEST_CLIENT_KEY", "synthetic-provider-credential")
+    client = OpenAIClient(
+        backend="stub",
+        model="stub",
+        base_url="https://stub.invalid",
+        api_key_env="SCIAUDIT_TEST_CLIENT_KEY",
+        opener=lambda request, timeout: BytesIO(body),
+    )
+    result = run_baseline(example, Completion(client, 0, 1024, 32768), loader.schemas)
+    if send_null:
+        assert isinstance(result, PredictionOutcome)
+    else:
+        assert isinstance(result, FailureOutcome)
+        assert result.reason == reason
+        assert result.failure.trace.transport_attempts == 1
 
 
 def test_insufficient_is_a_prediction(loader) -> None:
@@ -763,7 +798,7 @@ def test_completion_exposes_only_stable_client_codes(base, code, expected):
     result = Completion(client, 0, 1024, 32768).request("prompt", {}, stage="test")
     assert isinstance(result, StageFailure)
     assert result.reason == expected
-    assert result.trace.transport_attempts == 2
+    assert result.trace.transport_attempts == 0
     assert "PRIVATE_EXCEPTION" not in repr(result)
 
 
@@ -847,3 +882,37 @@ def test_input_diagnostic_distinguishes_duplicate_ids_from_paper_errors(
     line, code = (2, "duplicate_instance_id") if duplicate else (1, "paper_load_error")
     assert str(error.value) == f"{paths.inputs}:{line}: {code}"
     assert client.calls == []
+
+
+@pytest.mark.parametrize("script_error", [False, True])
+def test_baseline_fake_owns_model_usage_and_transport_accounting(loader, script_error):
+    (example,) = loader.load_inputs(EXAMPLE_INPUT)
+    response = LLMResponse(
+        EXAMPLE_ANSWER,
+        model="provider-model",
+        prompt_tokens=20,
+        completion_tokens=5,
+        total_tokens=25,
+        latency_s=1,
+        transport_attempts=3,
+        attempt_latencies_s=(1, 1, 1),
+        total_latency_s=6,
+    )
+    error = LLMTransportError(
+        "scripted",
+        response=response,
+        transport_attempts=3,
+        attempt_latencies_s=(1, 1, 1),
+        total_latency_s=6,
+    )
+    client = FakeClient([error if script_error else response])
+    result = run_baseline(example, Completion(client, 0, 1024, 32768), loader.schemas)
+    assert isinstance(result, FailureOutcome if script_error else PredictionOutcome)
+    trace = result.stages[0].trace
+    assert trace.content_calls == 1
+    assert trace.transport_attempts == 0
+    assert trace.attempt_latencies_s == ()
+    assert trace.total_latency_s is None
+    assert trace.response == LLMResponse(
+        EXAMPLE_ANSWER, model="fake", transport_attempts=0
+    )
