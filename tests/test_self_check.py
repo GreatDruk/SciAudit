@@ -17,10 +17,12 @@ from src.llm import (
     LLMResponse,
     LLMTransportError,
     PredictionOutcome,
+    StageFailure,
+    StageSuccess,
 )
 from src.paper_loader import PaperLoader
 from src.run_files import validate_outcome
-from src.self_check import ASSESSMENT_PROMPT, SELF_CHECK_PROMPT
+from src.self_check import ASSESSMENT_PROMPT, SELF_CHECK_PROMPT, comparison_stage
 from src.validation import parse_json_object
 from tests.test_agent_tracer import ANALYSIS, bm25
 
@@ -101,10 +103,6 @@ def journal(outcome) -> dict:
     }
 
 
-def call_contents(client, index):
-    return [(message.role, message.content) for message in client.calls[index]]
-
-
 def test_blind_assessment_receives_claim_and_candidates_without_preliminary(
     example, loader
 ) -> None:
@@ -155,10 +153,16 @@ def test_blind_assessment_receives_claim_and_candidates_without_preliminary(
 
 
 def test_blind_requests_are_byte_identical_when_only_preliminary_citations_vary(
-    example, loader
+    example, loader, monkeypatch
 ) -> None:
-    """Overflow fixture: vary only the preliminary citations across two runs."""
-    fix = dict(max_tokens=100, context_budget_tokens=3925)
+    sent = []
+    send = FakeClient.send
+
+    def capture(client, request, **kwargs):
+        sent.append(request.body)
+        return send(client, request, **kwargs)
+
+    monkeypatch.setattr(FakeClient, "send", capture)
 
     def attempt(cited):
         preliminary = prediction(bid=cited, rationale="Shared rationale.")
@@ -169,34 +173,62 @@ def test_blind_requests_are_byte_identical_when_only_preliminary_citations_vary(
                 ANALYSIS,
                 preliminary,
                 assessment(verdict="insufficient", predicted_eids=[]),
-                comparison(
-                    final=prediction(
-                        verdict="insufficient", predicted_eids=[], rationale="No data."
-                    )
-                ),
             ],
-            **fix,
+            max_tokens=100,
+            context_budget_tokens=3328,
         )
 
-    first, client_a = attempt("b001")
-    second, client_b = attempt("b004")
-    assert isinstance(first, PredictionOutcome)
-    assert isinstance(second, PredictionOutcome)
+    first, _ = attempt("b003")
+    second, _ = attempt("b004")
+    # This budget exercises blind packing. The comparison prompt and answers
+    # already exceed it, so neither run sends a comparison request.
+    assert len(sent) == 6
+    assert all(isinstance(result.stages[3], StageSuccess) for result in (first, second))
+    assert sent[2] == sent[5]
+    candidates = {row["bid"] for row in first.stages[1].trace.candidates}
+    assert set(first.stages[3].trace.context_bids) == {"b003", "b001"} < candidates
+    assert "b004" in candidates
+    assert "b003" in first.stages[2].trace.context_bids
+    assert "b004" in second.stages[2].trace.context_bids
 
-    # The blind assessment never consults the preliminary: identical requests.
-    assert call_contents(client_a, 2) == call_contents(client_b, 2)
-    (blind_trace,) = [
-        stage.trace
-        for stage in first.stages
-        if stage.trace.stage == "self_check_assessment"
-    ]
-    assert len(blind_trace.context_bids) < len(example.paper.blocks)
 
-    # Only the comparison pins the cited bids: membership follows the citations.
-    context_a = first.stages[4].trace.context_bids
-    context_b = second.stages[4].trace.context_bids
-    assert set(context_a) == {"b001"}
-    assert set(context_b) == {"b004"}
+def test_comparison_rejects_extra_top_level_key(example, loader) -> None:
+    reply = json.dumps({**json.loads(comparison()), "extra": "unexpected"})
+    result = comparison_stage(
+        example,
+        parsed(prediction()),
+        parsed(assessment()),
+        example.paper.blocks,
+        Completion(FakeClient([reply]), 0, 1024, 32768),
+        loader.schemas,
+        4,
+    )
+    assert isinstance(result, StageFailure)
+    assert result.reason == "schema_error"
+    assert result.trace.response.text == reply
+
+
+def test_comparison_rejects_retrieved_bid_outside_its_context(example, loader) -> None:
+    candidates = bm25().retrieve(
+        example.paper,
+        example.claim.text,
+        subqueries=tuple(parsed(ANALYSIS)["search_queries"]),
+    ).candidates
+    blocks = tuple(candidate.block for candidate in candidates)
+    assert "b004" in {block.bid for block in blocks}
+    result = comparison_stage(
+        example,
+        parsed(prediction()),
+        parsed(assessment()),
+        blocks,
+        Completion(FakeClient([comparison(final=prediction(bid="b004"))]), 0, 100, 4200),
+        loader.schemas,
+        4,
+    )
+    assert "b003" in result.trace.context_bids
+    assert "b004" not in result.trace.context_bids
+    assert isinstance(result, StageFailure)
+    assert result.reason == "reference_error"
 
 
 def test_comparison_retains_preliminary_and_records_reason(example, loader) -> None:

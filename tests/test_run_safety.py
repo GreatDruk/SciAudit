@@ -971,6 +971,44 @@ def test_post_commit_cleanup_warning_preserves_outcome_exit_code(paths, monkeypa
     assert _assert_consumer_sees_complete_run(paths) == manifest
 
 
+def test_sanitized_export_omits_private_self_check_fields(paths):
+    from tests.test_agent_tracer import ANALYSIS, bm25
+    from tests.test_self_check import assessment, comparison, prediction
+
+    preliminary = "PRIVATE_PRELIMINARY_RATIONALE"
+    final = "PRIVATE_FINAL_RATIONALE"
+    reason = "PRIVATE_REVIEW_REASON"
+    query = "PRIVATE_REFINED_QUERY"
+    client = FakeClient([
+        ANALYSIS,
+        prediction(rationale=preliminary),
+        assessment(),
+        comparison(final=prediction(rationale=final), reason=reason, queries=[query]),
+    ])
+    config = replace(CONFIG, method="agent", self_check=True, retrieval=bm25().config)
+    assert run(config, paths, client=client) == 0
+
+    private = json.loads((_directory(paths) / "trace.jsonl").read_bytes())
+    trace = private["stages"][-1]["trace"]
+    assert trace["stage"] == "self_check_comparison"
+    assert trace["preliminary"]["rationale_short"] == preliminary
+    assert trace["final"]["rationale_short"] == final
+    assert trace["review_reason"] == reason
+    assert trace["search_queries"] == [query]
+    assert trace["diagnostics"]
+
+    exported = paths.sanitized_export.read_bytes()
+    safe = json.loads(exported)
+    stage = safe["stages"][-1]
+    assert stage["stage"] == "self_check_comparison"
+    assert stage["context_bids"] == trace["context_bids"]
+    assert stage.keys().isdisjoint(
+        {"preliminary", "final", "review_reason", "decision", "search_queries", "diagnostics"}
+    )
+    for value in (preliminary, final, reason, query):
+        assert value.encode() not in exported
+
+
 def test_sanitized_export_rejects_secret_in_every_string_slot():
     secret = "PRIVATE_TEST_SECRET"
     verified = {"example": {"b003"}}

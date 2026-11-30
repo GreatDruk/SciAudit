@@ -69,14 +69,15 @@ SELF_CHECK_PROMPT = (
     + """
 
 Compare the preliminary prediction from Verification with the independent assessment. Both are
-advisory; the supplied blocks are the only evidence. Retain the preliminary answer when it is
-correct, or revise any of its fields. Treat a numeric token mismatch as a diagnostic, not as proof
-of an error. Request an additional search only for a material gap that more retrieval could resolve.
+advisory; the supplied blocks are the only evidence. Return the prediction best supported by the
+blocks, whether it matches the preliminary prediction, matches the independent assessment, or is
+a new answer. Treat a numeric token mismatch as a diagnostic, not as proof of an error. Request an
+additional search only for a material gap that more retrieval could resolve.
 Return only a JSON object with the following fields:
 - prediction: exactly verdict, predicted_eids, confidence, issue_tags and rationale_short,
   following the rules above. Give the best answer the current blocks support as a fallback.
   Omit it only if requesting a search and unable to answer;
-- review_reason: a nonempty string naming what you checked and explaining the decision or gap;
+- review_reason: a nonempty string naming what you checked and why the blocks support your prediction, or the gap;
 - search_queries: optional array of compact, nonempty, unique refined queries about the evidence gap."""
 )
 
