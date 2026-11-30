@@ -1416,7 +1416,10 @@ def test_live_claim_is_locked_and_sigkill_releases_orphan(paths):
     assert child.returncode == -9
     other = _competitor(paths, paths.failures)
     assert other.returncode == 0, other.stderr
-    assert other.stderr.decode().splitlines() == [f"Warning: {paths.failures}: orphaned_output_claim"]
+    assert other.stderr.decode().splitlines() == [
+        f"Warning: {paths.failures}: orphaned_output_claim",
+        "[1/1] ok=1 failed=0",
+    ]
     assert paths.failures.is_file() and not claim.exists()
 
 
@@ -1430,7 +1433,7 @@ def test_removed_run_releases_orphan_claims(paths, capsys, empty_directory):
     alternate = replace(paths, log_dir=paths.log_dir.with_name("other-logs"))
     assert run(CONFIG, alternate) == 0
     destinations = (paths.predictions, paths.failures, paths.sanitized_export)
-    assert set(capsys.readouterr().err.splitlines()) == {
+    assert set(capsys.readouterr().err.splitlines()) == {"[1/1] ok=1 failed=0"} | {
         f"Warning: {path}: orphaned_output_claim" for path in destinations
     }
     assert all(path.exists() and not _claim_path(path).exists() for path in destinations)
@@ -1481,7 +1484,7 @@ def test_cli_accepts_paths_beside_run_directory(paths, capsys, layout):
             assert config.read_text(encoding="utf-8") == '{"temperature": 0.75}'
         resume = replace(paths, log_dir=directory)
         assert runner.main([*_main_args(resume), *extras, "--resume"]) == 0
-    assert capsys.readouterr().err == ""
+    assert capsys.readouterr().err == "[1/1] ok=1 failed=0\n"
 
 
 @pytest.mark.parametrize("stat_fails", [False, True])

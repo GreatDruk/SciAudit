@@ -8,6 +8,7 @@ from collections import OrderedDict, defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from threading import RLock
 from time import perf_counter
 from typing import Literal
 
@@ -199,46 +200,49 @@ class Retriever:
     ) -> None:
         self.config = config
         self._encoder = encoder
+        self._lock = RLock()
         self._indexes: OrderedDict[Paper, _PaperIndex] = OrderedDict()
 
     def _dense_encoder(self) -> DenseEncoder:
-        if self._encoder is None:
-            config = self.config
-            self._encoder = E5Encoder(
-                device=config.device,
-                batch_size=config.batch_size,
-                chunk_overlap=config.chunk_overlap,
-                cache_dir=config.cache_dir,
-                local_files_only=config.local_files_only,
-            )
-        return self._encoder
+        with self._lock:
+            if self._encoder is None:
+                config = self.config
+                self._encoder = E5Encoder(
+                    device=config.device,
+                    batch_size=config.batch_size,
+                    chunk_overlap=config.chunk_overlap,
+                    cache_dir=config.cache_dir,
+                    local_files_only=config.local_files_only,
+                )
+            return self._encoder
 
     def _index(self, paper: Paper) -> tuple[_PaperIndex, bool]:
-        # Paper equality includes the ordered block contents and metadata.
-        cached = self._indexes.get(paper)
-        if cached is not None:
-            self._indexes.move_to_end(paper)
-            return cached, True
-        cfg = self.config
-        lexical = (
-            BM25Index(
-                paper.blocks, k1=cfg.k1, b=cfg.b, metadata_weight=cfg.metadata_weight
+        with self._lock:
+            # Paper equality includes the ordered block contents and metadata.
+            cached = self._indexes.get(paper)
+            if cached is not None:
+                self._indexes.move_to_end(paper)
+                return cached, True
+            cfg = self.config
+            lexical = (
+                BM25Index(
+                    paper.blocks, k1=cfg.k1, b=cfg.b, metadata_weight=cfg.metadata_weight
+                )
+                if cfg.mode != "dense" or cfg.rerank
+                else None
             )
-            if cfg.mode != "dense" or cfg.rerank
-            else None
-        )
-        dense = (
-            DenseIndex.build(
-                self._dense_encoder(), [block.text for block in paper.blocks]
+            dense = (
+                DenseIndex.build(
+                    self._dense_encoder(), [block.text for block in paper.blocks]
+                )
+                if cfg.mode != "bm25"
+                else None
             )
-            if cfg.mode != "bm25"
-            else None
-        )
-        index = _PaperIndex(lexical, dense)
-        self._indexes[paper] = index
-        if len(self._indexes) > cfg.index_cache_size:
-            self._indexes.popitem(last=False)
-        return index, False
+            index = _PaperIndex(lexical, dense)
+            self._indexes[paper] = index
+            if len(self._indexes) > cfg.index_cache_size:
+                self._indexes.popitem(last=False)
+            return index, False
 
     def retrieve(
         self,

@@ -5,6 +5,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from hashlib import sha256
+from threading import RLock
 from uuid import uuid4
 
 from .llm import PredictionOutcome
@@ -36,7 +37,7 @@ from .run_files import (
 
 
 class RunStore:
-    def __init__(self, directory, outputs, provenance, bids, schemas, root):
+    def __init__(self, directory, outputs, provenance, bids, schemas, root, workers):
         self.directory, self.root, self.bids = directory, root, bids
         self.validator = schemas.validator("prediction")
         self.finals = {
@@ -56,6 +57,9 @@ class RunStore:
         self.outcome_settings = outcome_settings(provenance, self.checkpoint)
         self.started = datetime.now(UTC).isoformat()
         self.ended = None
+        self.workers = [workers]
+        self._lock = RLock()
+        self._save_error = None
         self.journal = b""
         self.intents = {}
         self.outcomes = {}
@@ -83,6 +87,7 @@ class RunStore:
             "started_utc": self.started,
             "ended_utc": self.ended,
             "sha256": sha256(self.journal).hexdigest(),
+            "workers": self.workers,
         }
         save_bytes(staging, json_lines([header]) + self.journal)
         os.replace(staging, target)
@@ -122,14 +127,24 @@ class RunStore:
             raise RunError(location, "incomplete_publication")
         interrupted = self.intents.keys() - self.outcomes.keys()
         if interrupted and not retry_interrupted:
-            instance = next(key for key in self.intents if key in interrupted)
+            calls = "; ".join(
+                f"{instance}, {self.provenance['method']}, attempt {self.intents[instance]}"
+                for instance in self.bids if instance in interrupted
+            )
             raise RunError(
                 self.checkpoint,
-                f"interrupted_call: {instance}, {self.provenance['method']}, attempt {self.intents[instance]}; use --retry-interrupted",
+                f"interrupted_call: {calls}; use --retry-interrupted",
             )
 
         self.guard(self.pending)
         self.pending.unlink(missing_ok=True)
+        # Keep publication recovery byte-identical even if this invocation uses
+        # another worker count.
+        if self.ended is None:
+            self.workers = [*meta.get("workers", [1]), *self.workers]
+            self._save(self.checkpoint, self.pending)
+        else:
+            self.workers = meta.get("workers", [])
 
     def _accept(self, row, location):
         instance = row.get("instance_id")
@@ -161,20 +176,39 @@ class RunStore:
         self.outcomes[instance] = row
 
     def _append(self, row):
+        self._check_writable()
+        raw = json_lines([row])
         self._accept(row, f"{self.checkpoint}:{self.journal.count(b'\n') + 2}")
-        self.journal += json_lines([row])
-        self._save(self.checkpoint, self.pending)
+        self.journal += raw
+        try:
+            self._save(self.checkpoint, self.pending)
+        except BaseException as exc:
+            # A failed save may already have replaced the checkpoint. Do not
+            # reuse this in-memory journal. Resume validates the disk copy.
+            self._save_error = exc
+            raise
 
-    def send(self, instance, client, request, **kwargs):
-        self._guard_finals()
-        self._append(
-            {
-                "event": "intent",
-                "instance_id": instance,
-                "stage": self.provenance["method"],
-                "attempt": self.intents.get(instance, 0) + 1,
-            }
-        )
+    def _check_writable(self):
+        if self._save_error is not None:
+            raise RunError(self.checkpoint, "checkpoint_save_failed") from self._save_error
+
+    def send(self, instance, client, request, *, check_dispatch=None, **kwargs):
+        with self._lock:
+            self._check_writable()
+            self._guard_finals()
+            if check_dispatch is not None:
+                check_dispatch()
+            self._append(
+                {
+                    "event": "intent",
+                    "instance_id": instance,
+                    "stage": self.provenance["method"],
+                    "attempt": self.intents.get(instance, 0) + 1,
+                }
+            )
+        self._check_writable()
+        if check_dispatch is not None:
+            check_dispatch()
         return client.send(request, **kwargs)
 
     def record(self, outcome):
@@ -184,18 +218,19 @@ class RunStore:
             if isinstance(outcome, PredictionOutcome)
             else {"instance_id": instance, "reason": outcome.reason}
         )
-        self._append(
-            {
-                "event": "outcome",
-                "instance_id": instance,
-                "attempt": self.intents.get(instance, 0),
-                "result": result,
-                "trace": {
+        with self._lock:
+            self._append(
+                {
+                    "event": "outcome",
                     "instance_id": instance,
-                    "stages": [asdict(stage) for stage in outcome.stages],
-                },
-            }
-        )
+                    "attempt": self.intents.get(instance, 0),
+                    "result": result,
+                    "trace": {
+                        "instance_id": instance,
+                        "stages": [asdict(stage) for stage in outcome.stages],
+                    },
+                }
+            )
 
     def _manifest(self, streams):
         stages = [stage["trace"] for row in self.outcomes.values() for stage in row["trace"]["stages"]]
@@ -211,6 +246,7 @@ class RunStore:
         written = sum("reason" not in row["result"] for row in self.outcomes.values())
         return {
             **self.provenance,
+            **({"workers": self.workers[-1]} if self.workers else {}),
             "publication": publication,
             "final_fingerprint": final_fingerprint(self.provenance, publication),
             "started_utc": self.started,
@@ -259,13 +295,15 @@ class RunStore:
         if self.committed is not None:
             self._cleanup_committed()
             return self.committed
+        self._check_writable()
         recovering = self.ended is not None
         if not recovering:
             self._guard_finals()
             self.ended = datetime.now(UTC).isoformat()
             self._save(self.checkpoint, self.pending)
-        traces = [row["trace"] for row in self.outcomes.values()]
-        results = [row["result"] for row in self.outcomes.values()]
+        ordered = [self.outcomes[instance] for instance in self.bids]
+        traces = [row["trace"] for row in ordered]
+        results = [row["result"] for row in ordered]
         streams = {
             "failures": json_lines(row for row in results if "reason" in row),
             "predictions": json_lines(row for row in results if "reason" not in row),
@@ -307,7 +345,7 @@ def check_run_paths(paths, *, root):
 
 
 @contextmanager
-def open_run(paths, provenance, bids, schemas, *, root):
+def open_run(paths, provenance, bids, schemas, *, root, workers=1):
     outputs = {
         name: private_destination(path, root=root)
         for name in ("predictions", "failures", "sanitized_export")
@@ -341,7 +379,7 @@ def open_run(paths, provenance, bids, schemas, *, root):
             "failures": outputs["failures"],
             "sanitized_export": outputs.get("sanitized_export"),
         }
-        store = RunStore(directory, outputs, provenance, bids, schemas, root)
+        store = RunStore(directory, outputs, provenance, bids, schemas, root, workers)
         if not paths.resume:
             unoccupied(directory)
         missing = check_output_claims(claims, directory, root=root)

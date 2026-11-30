@@ -1,13 +1,18 @@
 """Run SciAudit verification against validated claim inputs."""
 
 import argparse
+import json
 import re
+import signal
 import sys
 from collections.abc import Sequence
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
+from threading import Lock, current_thread, main_thread
 from types import SimpleNamespace
 from typing import TextIO
 
@@ -17,7 +22,7 @@ from src.approval import (APPROVALS, MANIFEST, ORIGINAL_INPUTS,
 from src.agent import ANALYSIS_PROMPT, VERIFICATION_PROMPT, run_agent
 from src.baseline import BASELINE_PROMPT, run_baseline
 from src.iterative import FINAL_VERIFICATION_PROMPT
-from src.llm import Completion, FakeClient, LLMClient, OpenAIClient
+from src.llm import Completion, FailureOutcome, FakeClient, LLMClient, OpenAIClient
 from src.paper_loader import PaperInput, PaperLoader, bids_by_instance
 from src.retrieval import RetrievalConfig, Retriever
 from src.routing import (RoutingError, detect_synthetic, load_paper_roles,
@@ -140,7 +145,65 @@ def _load_routed(
         raise _record_error(exc, inputs, "paper_load_error") from None
 
 
-def run(config: Config, paths: RunPaths, *, client: LLMClient | None = None) -> int:
+def _run_parallel(examples, process, workers):
+    interrupts = 0
+    first_error = None
+    error_lock = Lock()
+
+    def interrupt(_signum=None, _frame=None):
+        # Defer SIGINT to the scheduler. An asynchronous exception can break
+        # submission or Thread.join while the workers still own the checkpoint.
+        nonlocal interrupts
+        interrupts += 1
+
+    def check_dispatch():
+        if interrupts >= 2:
+            raise KeyboardInterrupt
+
+    def work(example):
+        nonlocal first_error
+        if interrupts or first_error is not None:
+            return
+        try:
+            process(example, check_dispatch)
+        except BaseException as exc:
+            with error_lock:
+                if first_error is None:
+                    first_error = exc
+
+    handles_sigint = current_thread() is main_thread()
+    if handles_sigint:
+        previous_handler = signal.signal(signal.SIGINT, interrupt)
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pending = set()
+            remaining = iter(examples)
+            while True:
+                try:
+                    while len(pending) < workers and not (interrupts or first_error):
+                        example = next(remaining, None)
+                        if example is None:
+                            break
+                        pending.add(pool.submit(work, example))
+                    if not pending:
+                        break
+                    _, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                except KeyboardInterrupt:
+                    interrupt()
+    finally:
+        if handles_sigint:
+            signal.signal(signal.SIGINT, previous_handler)
+    if interrupts:
+        raise KeyboardInterrupt
+    if first_error is not None:
+        raise first_error
+
+
+def run(
+    config: Config, paths: RunPaths, *, client: LLMClient | None = None, workers: int = 1
+) -> int:
+    if type(workers) is not int or workers < 1:
+        raise RunError("workers", "invalid_argument")
     check_run_paths(paths, root=ROOT)
     if config.tokenizer_path is not None:
         check_run_path(config.tokenizer_path, root=ROOT)
@@ -202,16 +265,42 @@ def run(config: Config, paths: RunPaths, *, client: LLMClient | None = None) -> 
         else _load_routed(config, inputs, snapshot, schemas, split)
     )
     provenance = build_provenance(config, inputs, snapshot, method, examples)
-    with open_run(paths, provenance, bids_by_instance(examples), schemas, root=ROOT) as store:
-        for example in examples:
-            instance = example.claim.instance_id
-            if instance not in store.outcomes and store.committed is None:
+    with open_run(
+        paths, provenance, bids_by_instance(examples), schemas, root=ROOT, workers=workers
+    ) as store:
+        if store.committed is None:
+            remaining = [row for row in examples if row.claim.instance_id not in store.outcomes]
+            completed = len(store.outcomes)
+            failed = sum("reason" in row["result"] for row in store.outcomes.values())
+            progress_lock = Lock()
+
+            def process(example, check_dispatch=None):
+                nonlocal completed, failed
                 sender = SimpleNamespace(
                     backend=backend,
                     prepare=client.prepare,
-                    send=partial(store.send, instance, client),
+                    send=partial(
+                        store.send, example.claim.instance_id, client, check_dispatch=check_dispatch
+                    ),
                 )
-                store.record(method.handler(example, replace(completion, client=sender), schemas))
+                outcome = method.handler(example, replace(completion, client=sender), schemas)
+                store.record(outcome)
+                with progress_lock:
+                    completed += 1
+                    failed += isinstance(outcome, FailureOutcome)
+                    stderr = sys.stderr
+                    if stderr is not None:
+                        with suppress(Exception):
+                            _print_cli(
+                                f"[{completed}/{len(examples)}] ok={completed - failed} failed={failed}",
+                                stderr,
+                            )
+
+            if workers == 1:
+                for example in remaining:
+                    process(example)
+            elif remaining:
+                _run_parallel(remaining, process, workers)
         manifest = store.publish()
     written, failed = manifest["written"], manifest["failed"]
     _print_cli(
@@ -231,16 +320,25 @@ def _print_cli(message: str, stream: TextIO) -> None:
     )
 
 
-def resolve_config(args: argparse.Namespace) -> Config:
+def resolve_config(args: argparse.Namespace) -> tuple[Config, int]:
     """Resolve defaults, JSON config, then explicit CLI overrides."""
     data = {}
     if args.config is not None:
         try:
-            data = parse_json_object(args.config.read_text(encoding="utf-8"), location=str(args.config)).data
+            raw = args.config.read_text(encoding="utf-8")
+            data = parse_json_object(raw, location=str(args.config)).data
         except (DataValidationError, UnicodeDecodeError):
             raise RunError(args.config, "invalid_config_json") from None
         except OSError:
             raise RunError(args.config, "config_read_error") from None
+    workers = args.workers
+    if workers is None:
+        # The strict parser above validates the whole object but normalizes
+        # integral decimal literals. Keep their JSON type for this option.
+        workers = json.loads(raw, parse_float=Decimal)["workers"] if "workers" in data else 1
+    data.pop("workers", None)
+    if type(workers) is not int or workers < 1:
+        raise RunError("workers", "invalid_argument")
     retrieval = data.pop("retrieval", {})
     if not isinstance(retrieval, dict):
         raise TypeError("retrieval config must be a JSON object")
@@ -321,7 +419,7 @@ def resolve_config(args: argparse.Namespace) -> Config:
         if not check(getattr(config, field)):
             option = field.replace("_", "-") if getattr(args, field, None) is not None else "config"
             raise RunError(option, "invalid_argument")
-    return config
+    return config, workers
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -356,6 +454,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--split", choices=("synthetic", "development", "control", "all"))
     parser.add_argument("--retrieval", choices=("bm25", "dense", "hybrid"))
     parser.add_argument("--top-k", type=int)
+    parser.add_argument("--workers", type=int, help="maximum concurrent claims (default: 1)")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--retry-interrupted", action="store_true")
     parser.add_argument("--sanitized-export", type=Path)
@@ -381,6 +480,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "--context-budget-tokens",
             "--seed",
             "--top-k",
+            "--workers",
             "--agent-max-iterations",
             "--agent-max-content-calls",
         }:
@@ -418,12 +518,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             if args.config is not None:
                 check_run_path(args.config, root=ROOT)
-            config = resolve_config(args)
+            config, workers = resolve_config(args)
         except RunError:
             raise
         except (ValueError, TypeError):
             raise RunError(args.config or "config", "invalid_config") from None
-        return run(config, paths)
+        return run(config, paths, workers=workers)
     except RunError as exc:
         diagnostic = exc
     except FileExistsError as exc:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from threading import RLock
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
@@ -57,28 +58,30 @@ class E5Encoder:
         self.chunk_overlap = chunk_overlap
         self.cache_dir = cache_dir
         self.local_files_only = local_files_only
+        self._lock = RLock()
         self._backend: tuple[PreTrainedTokenizerBase, nn.Module] | None = None
 
     def _initialize(self) -> tuple[PreTrainedTokenizerBase, nn.Module]:
-        if self._backend is None:
-            from torch import cuda
-            from transformers import AutoModel, AutoTokenizer
+        with self._lock:
+            if self._backend is None:
+                from torch import cuda
+                from transformers import AutoModel, AutoTokenizer
 
-            if self.device.startswith("cuda") and not cuda.is_available():
-                raise RuntimeError(
-                    "CUDA was requested for E5, but PyTorch cannot access CUDA"
-                )
-            options = {
-                "revision": E5_REVISION,
-                "cache_dir": self.cache_dir,
-                "local_files_only": self.local_files_only,
-                "trust_remote_code": False,
-                "token": False,
-            }
-            tokenizer = AutoTokenizer.from_pretrained(E5_MODEL, **options)
-            model = AutoModel.from_pretrained(E5_MODEL, use_safetensors=True, **options)
-            self._backend = tokenizer, model.to(self.device).eval()
-        return self._backend
+                if self.device.startswith("cuda") and not cuda.is_available():
+                    raise RuntimeError(
+                        "CUDA was requested for E5, but PyTorch cannot access CUDA"
+                    )
+                options = {
+                    "revision": E5_REVISION,
+                    "cache_dir": self.cache_dir,
+                    "local_files_only": self.local_files_only,
+                    "trust_remote_code": False,
+                    "token": False,
+                }
+                tokenizer = AutoTokenizer.from_pretrained(E5_MODEL, **options)
+                model = AutoModel.from_pretrained(E5_MODEL, use_safetensors=True, **options)
+                self._backend = tokenizer, model.to(self.device).eval()
+            return self._backend
 
     def encode_queries(self, texts: Sequence[str]) -> FloatMatrix:
         matrix, _ = self._encode(texts, "query: ", split=False)
@@ -94,47 +97,48 @@ class E5Encoder:
     ) -> tuple[FloatMatrix, tuple[int, ...]]:
         import torch
 
-        tokenizer, model = self._initialize()
-        prefix_ids = tokenizer.encode(prefix, add_special_tokens=False)
-        capacity = (
-            E5_LIMIT - len(prefix_ids) - tokenizer.num_special_tokens_to_add(pair=False)
-        )
-        token_ids = tokenizer(
-            list(texts),
-            add_special_tokens=False,
-            truncation=False,
-            verbose=False,
-            return_attention_mask=False,
-        )["input_ids"]
-        chunks = []
-        parents = []
-        for index, ids in enumerate(token_ids):
-            if not split and len(ids) > capacity:
-                raise ValueError(
-                    f"query {index + 1} exceeds E5's {capacity}-token payload limit"
-                )
-            for chunk in token_windows(
-                ids, capacity, self.chunk_overlap if split else 0
-            ):
-                chunks.append(
-                    tokenizer.build_inputs_with_special_tokens(prefix_ids + chunk)
-                )
-                parents.append(index)
-        vectors = []
-        for start in range(0, len(chunks), self.batch_size):
-            # BERT uses all-zero token type IDs for single sequences.
-            batch = tokenizer.pad(
-                {"input_ids": chunks[start : start + self.batch_size]},
-                padding=True,
-                return_tensors="pt",
-            ).to(self.device)
-            with torch.inference_mode():
-                hidden = model(**batch).last_hidden_state
-                mask = batch["attention_mask"].unsqueeze(-1).bool()
-                mean = hidden.masked_fill(~mask, 0).sum(dim=1) / mask.sum(dim=1)
-                unit_vectors = torch.nn.functional.normalize(mean, p=2, dim=1)
-            vectors.append(unit_vectors.float().cpu().numpy())
-        return np.concatenate(vectors), tuple(parents)
+        with self._lock:
+            tokenizer, model = self._initialize()
+            prefix_ids = tokenizer.encode(prefix, add_special_tokens=False)
+            capacity = (
+                E5_LIMIT - len(prefix_ids) - tokenizer.num_special_tokens_to_add(pair=False)
+            )
+            token_ids = tokenizer(
+                list(texts),
+                add_special_tokens=False,
+                truncation=False,
+                verbose=False,
+                return_attention_mask=False,
+            )["input_ids"]
+            chunks = []
+            parents = []
+            for index, ids in enumerate(token_ids):
+                if not split and len(ids) > capacity:
+                    raise ValueError(
+                        f"query {index + 1} exceeds E5's {capacity}-token payload limit"
+                    )
+                for chunk in token_windows(
+                    ids, capacity, self.chunk_overlap if split else 0
+                ):
+                    chunks.append(
+                        tokenizer.build_inputs_with_special_tokens(prefix_ids + chunk)
+                    )
+                    parents.append(index)
+            vectors = []
+            for start in range(0, len(chunks), self.batch_size):
+                # BERT uses all-zero token type IDs for single sequences.
+                batch = tokenizer.pad(
+                    {"input_ids": chunks[start : start + self.batch_size]},
+                    padding=True,
+                    return_tensors="pt",
+                ).to(self.device)
+                with torch.inference_mode():
+                    hidden = model(**batch).last_hidden_state
+                    mask = batch["attention_mask"].unsqueeze(-1).bool()
+                    mean = hidden.masked_fill(~mask, 0).sum(dim=1) / mask.sum(dim=1)
+                    unit_vectors = torch.nn.functional.normalize(mean, p=2, dim=1)
+                vectors.append(unit_vectors.float().cpu().numpy())
+            return np.concatenate(vectors), tuple(parents)
 
 
 def _unit_rows(vectors: FloatMatrix, rows: int) -> FloatMatrix:

@@ -833,7 +833,7 @@ def test_cli_dot_output_has_its_own_diagnostic(paths, capsys):
 
 
 def test_cli_does_not_classify_run_value_errors_as_config(paths, monkeypatch):
-    def fail(*args):
+    def fail(*args, workers):
         raise ValueError("run failure")
 
     monkeypatch.setattr(runner, "run", fail)

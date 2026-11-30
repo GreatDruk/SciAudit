@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from http.client import HTTPException, IncompleteRead
 from math import isfinite
+from threading import Lock
 from typing import Literal, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
@@ -562,6 +563,7 @@ class FakeClient(_ChatClient):
         return "fake"
 
     def __init__(self, scripted: Iterable[str | LLMResponse | LLMError]) -> None:
+        self._lock = Lock()
         self.scripted = deque(scripted)
         self.calls: list[tuple[Message, ...]] = []
         self.call_types: list[CallType] = []
@@ -569,11 +571,12 @@ class FakeClient(_ChatClient):
     def send(
         self, request: PreparedRequest, *, call_type: CallType = "main_call"
     ) -> LLMResponse:
-        self.calls.append(request.messages)
-        self.call_types.append(call_type)
-        if not self.scripted:
-            raise LLMError("FakeClient script exhausted")
-        result = self.scripted.popleft()
+        with self._lock:
+            self.calls.append(request.messages)
+            self.call_types.append(call_type)
+            if not self.scripted:
+                raise LLMError("FakeClient script exhausted")
+            result = self.scripted.popleft()
         if isinstance(result, LLMError):
             response = _fake_response(result.response) if result.response else None
             error_class = (

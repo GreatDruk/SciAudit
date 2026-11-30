@@ -805,8 +805,13 @@ def read_checkpoint(read, path, provenance):
         header, newline, journal = read(path).partition(b"\n")
         records = parse_lines(header + newline, path, "invalid_checkpoint", require_lf=True)
         meta = records[0].data if records else {}
+        keys = {"provenance", "started_utc", "ended_utc", "sha256"}
+        workers = meta.get("workers", [1])
         if (
-            meta.keys() != {"provenance", "started_utc", "ended_utc", "sha256"}
+            meta.keys() not in (keys, keys | {"workers"})
+            or not isinstance(workers, list)
+            or not workers
+            or any(type(value) is not int or value < 1 for value in workers)
             or not isinstance(meta["provenance"], dict)
             or meta["provenance"].keys() != provenance.keys()
         ):
