@@ -188,11 +188,13 @@ def _finalize_runs(base: Path, claims: list[dict]) -> None:
             base / "runs",
             sanitized_export=base / f"{method}-sanitized.jsonl",
         )
-        code = runner.run(
-            runner.Config(method=method, split="development", original_inputs=inputs),
-            paths,
-            client=FakeClient([answer] * len(claims)),
-        )
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(runner, "ORIGINAL_INPUTS", (inputs,))
+            code = runner.run(
+                runner.Config(method=method, split="development"),
+                paths,
+                client=FakeClient([answer] * len(claims)),
+            )
         assert code == 0, method
         raw_name = "llm_raw.jsonl" if method == "baseline" else "agent_raw.jsonl"
         shutil.copyfile(base / f"{method}-predictions.jsonl", base / "data" / "submission" / raw_name)
