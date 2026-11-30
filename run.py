@@ -86,7 +86,12 @@ class Method:
 METHODS = {
     "baseline": Method(
         run_baseline,
-        ("src/baseline.py",),
+        (
+            "src/baseline.py",
+            "src/retrieval.py",
+            "src/retrieval_lexical.py",
+            "src/prep/lexical.py",
+        ),
         {"baseline": BASELINE_PROMPT},
     ),
 }
@@ -95,6 +100,7 @@ SHARED_SOURCES = (
     "src/run_config.py",
     "src/run_files.py",
     "src/llm.py",
+    "src/context.py",
     "src/paper_loader.py",
     "src/validation.py",
     "schemas/claim_input.schema.json",
@@ -110,6 +116,7 @@ def _fingerprint(data: JsonObject) -> str:
 def build_identity(config: Config, inputs: bytes, *, method: Method) -> RunIdentity:
     settings = asdict(config)
     del settings["split"], settings["seed"]
+    settings["context_counter_method"] = config.context_counter_method
     return RunIdentity(
         algorithm=AlgorithmIdentity(
             source_sha256={
@@ -216,6 +223,8 @@ def run(config: Config, paths: RunPaths, *, client: LLMClient | None = None) -> 
         config.context_budget_tokens,
         seed=config.seed,
         response_format_json=config.response_format_json,
+        counter=config.context_counter(),
+        framing_allowance_tokens=config.framing_allowance_tokens,
     )
 
     started = datetime.now(UTC)

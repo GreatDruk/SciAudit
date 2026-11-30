@@ -1,7 +1,9 @@
-"""One-pass baseline with full-paper context."""
+"""One-pass baseline with full-paper context and a BM25 overflow path."""
 
-from collections.abc import Sequence
+from collections.abc import Iterator
+from functools import cache
 
+from .context import block_payload
 from .llm import (
     Completion,
     FailureOutcome,
@@ -10,7 +12,8 @@ from .llm import (
     StageFailure,
     StageOutcome,
 )
-from .paper_loader import Block, PaperInput
+from .paper_loader import PaperInput
+from .retrieval import RetrievalConfig, Retriever
 from .validation import (
     DataValidationError,
     JsonObject,
@@ -51,19 +54,18 @@ BASELINE_PROMPT = (
 )
 
 
-def block_payload(blocks: Sequence[Block]) -> list[JsonObject]:
-    """Serialize the explicit model-facing Block fields in their supplied order."""
-    return [
-        {
-            "bid": block.bid,
-            "kind": block.kind,
-            "text": block.text,
-            "section": block.section,
-            "page": block.page,
-            "label": block.label,
-        }
-        for block in blocks
-    ]
+@cache
+def _baseline_retriever() -> Retriever:
+    return Retriever(
+        RetrievalConfig(mode="bm25", metadata_weight=0, rerank=False, expand=False)
+    )
+
+
+def _ranked_bids(example: PaperInput) -> Iterator[str]:
+    result = _baseline_retriever().retrieve(
+        example.paper, example.claim.text, top_k=len(example.paper.blocks)
+    )
+    yield from (candidate.block.bid for candidate in result.candidates)
 
 
 def prediction_outcome(
@@ -99,12 +101,20 @@ def prediction_outcome(
 def run_baseline(
     example: PaperInput, completion: Completion, schemas: Schemas
 ) -> RunOutcome:
-    """Request one prediction using Claim text and the paper's ordered Blocks."""
-    blocks = example.paper.blocks
+    """Request one prediction using Claim text and the selected ordered Blocks."""
+    payload: JsonObject = {"claim": example.claim.text}
+    blocks = completion.fitting_blocks(
+        BASELINE_PROMPT,
+        payload,
+        example.paper.blocks,
+        stage="baseline",
+        priority_bids=_ranked_bids(example),
+    )
+    if isinstance(blocks, StageFailure):
+        return prediction_outcome(example.claim.instance_id, blocks, schemas)
     stage = completion.request(
         BASELINE_PROMPT,
-        {"claim": example.claim.text, "blocks": block_payload(blocks)},
+        {**payload, "blocks": block_payload(blocks)},
         stage="baseline",
-        context_bids=tuple(block.bid for block in blocks),
     )
     return prediction_outcome(example.claim.instance_id, stage, schemas)

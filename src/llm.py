@@ -7,13 +7,21 @@ import socket
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from http.client import HTTPException, IncompleteRead
 from math import isfinite
 from typing import Literal, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
+from .context import (
+    DEFAULT_FRAMING_ALLOWANCE_TOKENS,
+    ContextBudget,
+    TokenCounter,
+    Utf8ByteCounter,
+    block_payload,
+    select_blocks,
+)
 from .llm_http import (
     InvalidBodyFraming,
     OpenRequest,
@@ -22,6 +30,7 @@ from .llm_http import (
     read_attempt,
     retry_after_seconds,
 )
+from .paper_loader import Block
 from .run_files import json_text
 from .validation import (
     DataValidationError,
@@ -49,6 +58,13 @@ class RequestSettings:
 
 
 @dataclass(frozen=True)
+class PreparedRequest:
+    messages: tuple[Message, ...]
+    body: bytes
+    settings: RequestSettings
+
+
+@dataclass(frozen=True)
 class LLMResponse:
     text: str
     model: str
@@ -67,7 +83,7 @@ class LLMClient(Protocol):
     @property
     def backend(self) -> str: ...
 
-    def complete(
+    def prepare(
         self,
         messages: Sequence[Message],
         *,
@@ -75,7 +91,10 @@ class LLMClient(Protocol):
         max_tokens: int,
         response_format_json: bool,
         seed: int | None = None,
-        call_type: CallType = "main_call",
+    ) -> PreparedRequest: ...
+
+    def send(
+        self, request: PreparedRequest, *, call_type: CallType = "main_call"
     ) -> LLMResponse: ...
 
 
@@ -247,7 +266,82 @@ def _provider_response(body: bytes, key: str) -> LLMResponse:
     return response
 
 
-class OpenAIClient:
+class _ChatClient(LLMClient):
+    _model: str
+    _supports_seed: bool
+    _supports_json_mode: bool
+    _allow_json_fallback: bool
+
+    def prepare(
+        self,
+        messages: Sequence[Message],
+        *,
+        temperature: float,
+        max_tokens: int,
+        response_format_json: bool,
+        seed: int | None = None,
+    ) -> PreparedRequest:
+        if type(temperature) not in (int, float) or not 0 <= temperature <= 2:
+            raise ValueError("temperature must be in [0, 2]")
+        if type(max_tokens) is not int or max_tokens < 1:
+            raise ValueError("max_tokens must be a positive integer")
+        if seed is not None and type(seed) is not int:
+            raise ValueError("seed must be an integer")
+        if type(response_format_json) is not bool:
+            raise ValueError("response_format_json must be a boolean")
+
+        messages = tuple(messages)
+        for message in messages:
+            message.content.encode("utf-8")
+
+        settings = RequestSettings(
+            seed_supported=self._supports_seed,
+            seed_sent=seed if self._supports_seed else None,
+            structured_output="disabled",
+        )
+        payload: JsonObject = {
+            "model": self._model,
+            "messages": [
+                {"role": message.role, "content": message.content}
+                for message in messages
+            ],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if settings.seed_sent is not None:
+            payload["seed"] = settings.seed_sent
+        if response_format_json:
+            if self._supports_json_mode:
+                payload["response_format"] = {"type": "json_object"}
+                settings = replace(settings, structured_output="json_object")
+            elif self._allow_json_fallback:
+                settings = replace(settings, structured_output="fallback")
+            else:
+                raise LLMError("JSON mode is unavailable and fallback is disabled")
+
+        return PreparedRequest(messages, json_text(payload).encode("utf-8"), settings)
+
+    def complete(
+        self,
+        messages: Sequence[Message],
+        *,
+        temperature: float,
+        max_tokens: int,
+        response_format_json: bool,
+        seed: int | None = None,
+        call_type: CallType = "main_call",
+    ) -> LLMResponse:
+        request = self.prepare(
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format_json=response_format_json,
+            seed=seed,
+        )
+        return self.send(request, call_type=call_type)
+
+
+class OpenAIClient(_ChatClient):
     """Chat completions transport for a configured OpenAI-compatible backend.
 
     The runner supplies generation settings through Completion. Capability
@@ -333,51 +427,10 @@ class OpenAIClient:
     def backend(self) -> str:
         return self._backend
 
-    def complete(
-        self,
-        messages: Sequence[Message],
-        *,
-        temperature: float,
-        max_tokens: int,
-        response_format_json: bool,
-        seed: int | None = None,
-        call_type: CallType = "main_call",
+    def send(
+        self, request: PreparedRequest, *, call_type: CallType = "main_call"
     ) -> LLMResponse:
-        if type(temperature) not in (int, float) or not 0 <= temperature <= 2:
-            raise ValueError("temperature must be in [0, 2]")
-        if type(max_tokens) is not int or max_tokens < 1:
-            raise ValueError("max_tokens must be a positive integer")
-        if seed is not None and type(seed) is not int:
-            raise ValueError("seed must be an integer")
-        if type(response_format_json) is not bool:
-            raise ValueError("response_format_json must be a boolean")
-
-        settings = RequestSettings(
-            seed_supported=self._supports_seed,
-            seed_sent=seed if self._supports_seed else None,
-            structured_output="disabled",
-        )
-        payload: JsonObject = {
-            "model": self._model,
-            "messages": [
-                {"role": message.role, "content": message.content}
-                for message in messages
-            ],
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        if settings.seed_sent is not None:
-            payload["seed"] = settings.seed_sent
-        if response_format_json:
-            if self._supports_json_mode:
-                payload["response_format"] = {"type": "json_object"}
-                settings = replace(settings, structured_output="json_object")
-            elif self._allow_json_fallback:
-                settings = replace(settings, structured_output="fallback")
-            else:
-                raise LLMError("JSON mode is unavailable and fallback is disabled")
-
-        result = self._send(json_text(payload).encode("utf-8"), settings)
+        result = self._send(request.body, request.settings)
         # Raise outside the scope that handles credentials and provider exceptions.
         if isinstance(result, LLMError):
             raise result
@@ -480,8 +533,13 @@ class OpenAIClient:
         return error
 
 
-class FakeClient:
+class FakeClient(_ChatClient):
     """Consume a scripted response or error per call and retain each request."""
+
+    _model = "fake"
+    _supports_seed = False
+    _supports_json_mode = True
+    _allow_json_fallback = False
 
     @property
     def backend(self) -> str:
@@ -492,17 +550,10 @@ class FakeClient:
         self.calls: list[tuple[Message, ...]] = []
         self.call_types: list[CallType] = []
 
-    def complete(
-        self,
-        messages: Sequence[Message],
-        *,
-        temperature: float,
-        max_tokens: int,
-        response_format_json: bool,
-        seed: int | None = None,
-        call_type: CallType = "main_call",
+    def send(
+        self, request: PreparedRequest, *, call_type: CallType = "main_call"
     ) -> LLMResponse:
-        self.calls.append(tuple(messages))
+        self.calls.append(request.messages)
         self.call_types.append(call_type)
         if not self.scripted:
             raise LLMError("FakeClient script exhausted")
@@ -567,6 +618,7 @@ class StageTrace:
     repairs: tuple[str, ...] = ()
     total_latency_s: float | None = None
     request_settings: RequestSettings | None = None
+    budget: ContextBudget | None = None
 
 
 @dataclass(frozen=True)
@@ -582,6 +634,21 @@ class StageFailure:
 
 
 type StageOutcome = StageSuccess | StageFailure
+
+
+def _stage_client_failure(trace: StageTrace, exc: LLMError) -> StageFailure:
+    trace = replace(
+        trace,
+        response=exc.response,
+        transport_attempts=exc.transport_attempts,
+        attempt_latencies_s=exc.attempt_latencies_s,
+        total_latency_s=exc.total_latency_s,
+        request_settings=exc.request_settings,
+    )
+    reason = exc.reason
+    if type(reason) is not str or reason not in _LLM_ERROR_CODES:
+        reason = LLMError.reason
+    return StageFailure(reason, trace)
 
 
 @dataclass(frozen=True)
@@ -616,12 +683,87 @@ class Completion:
     context_budget_tokens: int
     seed: int | None = None
     response_format_json: bool = True
+    counter: TokenCounter = field(default_factory=Utf8ByteCounter)
+    framing_allowance_tokens: int = DEFAULT_FRAMING_ALLOWANCE_TOKENS
 
     def __post_init__(self) -> None:
-        for field in ("max_tokens", "context_budget_tokens"):
-            value = getattr(self, field)
+        for name in ("max_tokens", "context_budget_tokens"):
+            value = getattr(self, name)
             if type(value) is not int or value < 1:
-                raise ValueError(f"{field} must be a positive integer")
+                raise ValueError(f"{name} must be a positive integer")
+
+        if (
+            type(self.framing_allowance_tokens) is not int
+            or self.framing_allowance_tokens < 0
+        ):
+            raise ValueError("framing_allowance_tokens must be a nonnegative integer")
+
+    def _prepare(self, prompt: str, payload: JsonObject) -> PreparedRequest:
+        return self.client.prepare(
+            stage_messages(prompt, payload),
+            temperature=self.temperature,
+            max_tokens=self.max_tokens,
+            response_format_json=self.response_format_json,
+            seed=self.seed,
+        )
+
+    def _budget(self, request: PreparedRequest) -> ContextBudget:
+        return ContextBudget(
+            self.counter.method,
+            self.context_budget_tokens,
+            self.counter.count(request.body) + self.framing_allowance_tokens,
+            self.max_tokens,
+        )
+
+    def fitting_blocks(
+        self,
+        prompt: str,
+        payload: JsonObject,
+        blocks: tuple[Block, ...],
+        *,
+        stage: str,
+        priority_bids: Iterable[str] = (),
+        pinned_bids: Iterable[str] = (),
+        call_type: CallType = "main_call",
+    ) -> tuple[Block, ...] | StageFailure:
+        """Pack document-ordered Blocks. Priority is consumed only on overflow."""
+
+        def budget_for(selected: tuple[Block, ...]) -> ContextBudget:
+            return self._budget(
+                self._prepare(prompt, {**payload, "blocks": block_payload(selected)})
+            )
+
+        trace = StageTrace(stage, call_type=call_type)
+        pins = frozenset(pinned_bids)
+        required = tuple(block for block in blocks if block.bid in pins)
+        try:
+            full_budget = budget_for(blocks)
+            if pins.difference(block.bid for block in required):
+                return StageFailure(
+                    "context_missing_pin", replace(trace, budget=full_budget)
+                )
+            if blocks and full_budget.fits:
+                return blocks
+            required_budget = budget_for(required)
+            if not required_budget.fits:
+                return StageFailure(
+                    "context_budget_exceeded", replace(trace, budget=required_budget)
+                )
+            selected = select_blocks(
+                blocks,
+                lambda trial: budget_for(trial).fits,
+                priority_bids=priority_bids,
+                pinned_bids=pins,
+            )
+        except UnicodeEncodeError:
+            return StageFailure("invalid_request_unicode", trace)
+        except LLMError as exc:
+            return _stage_client_failure(trace, exc)
+        if not selected:
+            return StageFailure(
+                "context_no_block_fits", replace(trace, budget=full_budget)
+            )
+        return selected
 
     def request(
         self,
@@ -629,40 +771,24 @@ class Completion:
         payload: JsonObject,
         *,
         stage: str,
-        context_bids: tuple[str, ...] = (),
         call_type: CallType = "main_call",
     ) -> StageOutcome:
-        messages = stage_messages(prompt, payload)
-        trace = StageTrace(stage, context_bids, call_type=call_type)
+        trace = StageTrace(stage, call_type=call_type)
         try:
-            for message in messages:
-                message.content.encode("utf-8")
+            request = self._prepare(prompt, payload)
+            budget = self._budget(request)
+            trace = replace(trace, budget=budget)
+            if not budget.fits:
+                return StageFailure("context_budget_exceeded", trace)
+
+            blocks = json.loads(request.messages[1].content).get("blocks", ())
+            bids = tuple(block["bid"] for block in blocks)
+            trace = replace(trace, context_bids=bids, content_calls=1)
+            response = self.client.send(request, call_type=call_type)
         except UnicodeEncodeError:
             return StageFailure("invalid_request_unicode", trace)
-
-        trace = replace(trace, content_calls=1)
-        try:
-            response = self.client.complete(
-                messages,
-                temperature=self.temperature,
-                max_tokens=self.max_tokens,
-                response_format_json=self.response_format_json,
-                seed=self.seed,
-                call_type=call_type,
-            )
         except LLMError as exc:
-            trace = replace(
-                trace,
-                response=exc.response,
-                transport_attempts=exc.transport_attempts,
-                attempt_latencies_s=exc.attempt_latencies_s,
-                total_latency_s=exc.total_latency_s,
-                request_settings=exc.request_settings,
-            )
-            reason = exc.reason
-            if type(reason) is not str or reason not in _LLM_ERROR_CODES:
-                reason = LLMError.reason
-            return StageFailure(reason, trace)
+            return _stage_client_failure(trace, exc)
 
         trace = replace(
             trace,

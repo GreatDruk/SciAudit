@@ -362,14 +362,21 @@ def test_api_key_is_resolved_from_configured_environment_only(
     assert not stub.requests
 
 
+@pytest.mark.parametrize("prepared", [False, True])
 @pytest.mark.parametrize(
     "response",
     [http_error(401), URLError(TimeoutError(SECRET)), b'{"secret":"' + SECRET.encode()],
 )
-def test_secrets_are_absent_from_errors_and_tracebacks(make_client, capsys, response):
+def test_secrets_are_absent_from_errors_and_tracebacks(
+    make_client, capsys, response, prepared
+):
     client = make_client(Stub(response), retries=0)
+    settings = {"temperature": 0, "max_tokens": 32, "response_format_json": False}
     with pytest.raises(LLMError) as caught:
-        client.complete((), temperature=0, max_tokens=32, response_format_json=False)
+        if prepared:
+            client.send(client.prepare((), **settings))
+        else:
+            client.complete((), **settings)
     error = caught.value
     assert error.__context__ is None
     assert SECRET not in repr(client)
@@ -381,7 +388,8 @@ def test_secrets_are_absent_from_errors_and_tracebacks(make_client, capsys, resp
     stack = traceback.TracebackException.from_exception(
         error, capture_locals=True
     ).stack
-    assert stack[-1].name == "complete"
+    assert stack[-1].name == "send"
+    assert "_send" not in {frame.name for frame in stack}
     assert SECRET not in repr(stack[-1].locals)
     assert capsys.readouterr() == ("", "")
 

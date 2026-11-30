@@ -1,11 +1,18 @@
 """Shared settings and CLI overrides for verification runs."""
 
 import argparse
+import re
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from decimal import Decimal
 from pathlib import Path
 
+from .context import (
+    DEFAULT_FRAMING_ALLOWANCE_TOKENS,
+    LocalTokenizerCounter,
+    TokenCounter,
+    Utf8ByteCounter,
+)
 from .retrieval import RetrievalConfig
 from .run_files import RunError
 from .validation import DataValidationError, parse_json_object
@@ -19,12 +26,45 @@ class Config:
     temperature: float = 0.0
     max_tokens: int = 1024
     context_budget_tokens: int = 32768
+    # Assumed cost of the provider-added chat template.
+    framing_allowance_tokens: int = DEFAULT_FRAMING_ALLOWANCE_TOKENS
+    tokenizer_path: Path | None = None
+    tokenizer_sha256: str | None = None
     seed: int | None = None
     response_format_json: bool = True
     split: str = "synthetic"
     retrieval: RetrievalConfig = dataclass_field(
         default_factory=lambda: RetrievalConfig(local_files_only=True)
     )
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.framing_allowance_tokens) is not int
+            or self.framing_allowance_tokens < 0
+        ):
+            raise ValueError("framing_allowance_tokens must be a nonnegative integer")
+        if self.tokenizer_path is None and self.tokenizer_sha256 is None:
+            return
+        if (
+            not isinstance(self.tokenizer_path, Path)
+            or not isinstance(self.tokenizer_sha256, str)
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", self.tokenizer_sha256)
+        ):
+            raise ValueError("tokenizer_path requires a tokenizer_sha256 digest")
+
+    @property
+    def context_counter_method(self) -> str:
+        return (
+            Utf8ByteCounter.method
+            if self.tokenizer_path is None
+            else LocalTokenizerCounter.method
+        )
+
+    def context_counter(self) -> TokenCounter:
+        if self.tokenizer_path is None:
+            return Utf8ByteCounter()
+        assert self.tokenizer_sha256 is not None
+        return LocalTokenizerCounter(self.tokenizer_path, self.tokenizer_sha256.lower())
 
 
 def resolve_config(args: argparse.Namespace) -> Config:
@@ -69,6 +109,10 @@ def resolve_config(args: argparse.Namespace) -> Config:
             data[field] = value
     if isinstance(data.get("temperature"), Decimal):
         data["temperature"] = float(data["temperature"])
+    if data.get("tokenizer_path") is not None:
+        if not isinstance(data["tokenizer_path"], str) or not data["tokenizer_path"]:
+            raise ValueError("tokenizer_path must be a nonempty path")
+        data["tokenizer_path"] = Path(data["tokenizer_path"])
     data.setdefault("model", "fake" if data.get("backend", "fake") == "fake" else None)
     config = Config(**data, retrieval=RetrievalConfig(**retrieval))
     for field in ("max_tokens", "context_budget_tokens"):
