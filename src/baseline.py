@@ -1,6 +1,7 @@
 """One-pass baseline with full-paper context and a BM25 overflow path."""
 
 from collections.abc import Iterator
+from dataclasses import asdict, dataclass, field, replace
 from functools import cache
 
 from .context import block_payload
@@ -11,6 +12,7 @@ from .llm import (
     RunOutcome,
     StageFailure,
     StageOutcome,
+    StageTrace,
 )
 from .paper_loader import PaperInput
 from .retrieval import RetrievalConfig, Retriever
@@ -61,11 +63,10 @@ def _baseline_retriever() -> Retriever:
     )
 
 
-def _ranked_bids(example: PaperInput) -> Iterator[str]:
-    result = _baseline_retriever().retrieve(
-        example.paper, example.claim.text, top_k=len(example.paper.blocks)
-    )
-    yield from (candidate.block.bid for candidate in result.candidates)
+@dataclass(frozen=True)
+class BaselineTrace(StageTrace):
+    candidates: list[dict] | None = None
+    timings: dict | None = field(default=None, compare=False)
 
 
 def prediction_outcome(
@@ -103,18 +104,40 @@ def run_baseline(
 ) -> RunOutcome:
     """Request one prediction using Claim text and the selected ordered Blocks."""
     payload: JsonObject = {"claim": example.claim.text}
+    diagnostics = {}
+
+    def ranked_bids() -> Iterator[str]:
+        result = _baseline_retriever().retrieve(
+            example.paper, example.claim.text, top_k=len(example.paper.blocks)
+        )
+        diagnostics["candidates"] = [
+            {
+                "bid": candidate.block.bid,
+                "rank": rank,
+                "score": candidate.score,
+                "bm25_rank": candidate.matches[0].bm25_rank,
+                "bm25_score": candidate.matches[0].bm25_score,
+            }
+            for rank, candidate in enumerate(result.candidates, 1)
+        ]
+        diagnostics["timings"] = asdict(result.timings)
+        yield from (candidate.block.bid for candidate in result.candidates)
+
     blocks = completion.fitting_blocks(
         BASELINE_PROMPT,
         payload,
         example.paper.blocks,
         stage="baseline",
-        priority_bids=_ranked_bids(example),
+        priority_bids=ranked_bids(),
     )
     if isinstance(blocks, StageFailure):
-        return prediction_outcome(example.claim.instance_id, blocks, schemas)
-    stage = completion.request(
-        BASELINE_PROMPT,
-        {**payload, "blocks": block_payload(blocks)},
-        stage="baseline",
-    )
+        stage = blocks
+    else:
+        stage = completion.request(
+            BASELINE_PROMPT,
+            {**payload, "blocks": block_payload(blocks)},
+            stage="baseline",
+        )
+    if diagnostics:
+        stage = replace(stage, trace=BaselineTrace(**vars(stage.trace), **diagnostics))
     return prediction_outcome(example.claim.instance_id, stage, schemas)

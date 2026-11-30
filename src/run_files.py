@@ -2,19 +2,35 @@
 
 import json
 import os
+import re
 import subprocess
+import unicodedata
+from contextlib import suppress
+from datetime import datetime
 from decimal import Decimal
-from errno import EEXIST
+from errno import EEXIST, EINVAL, ENOSYS, ENOTSUP, EPERM
+from hashlib import sha256
+from itertools import zip_longest
 from pathlib import Path
-from typing import TextIO
+from stat import S_ISREG
+
+from .validation import (
+    DataValidationError,
+    Record,
+    parse_json_object,
+    validate_references,
+    validate_schema,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
+RUN_DIRECTORY_NAME = re.compile(r".+-[0-9a-f]{64}", re.IGNORECASE)
 
 
 class RunError(ValueError):
     """A diagnostic containing only its location and a stable code."""
 
     def __init__(self, location: Path | str, code: str) -> None:
+        self.location, self.code = location, code
         super().__init__(f"{location}: {code}")
 
 
@@ -68,41 +84,112 @@ def require_private_path(path: Path, *, root: Path = ROOT) -> Path:
     return root / relative
 
 
-def fresh_paths(*destinations: Path, root: Path) -> tuple[Path, ...]:
-    paths = []
-    for destination in destinations:
-        if destination.is_symlink():
-            raise FileExistsError(EEXIST, "output_exists", destination)
-        path = require_private_path(destination, root=root)
-        if path.exists():
-            raise FileExistsError(EEXIST, "output_exists", path)
-        if any(
-            path.is_relative_to(other) or other.is_relative_to(path) for other in paths
+def path_key(path: Path) -> tuple[str, ...]:
+    return tuple(unicodedata.normalize("NFD", part).casefold() for part in path.parts)
+
+
+def check_overlap(*paths: Path) -> None:
+    for index, path in enumerate(paths):
+        key = path_key(path)
+        for other in paths[:index]:
+            previous = path_key(other)
+            if key[: len(previous)] == previous or previous[: len(key)] == key:
+                raise RunError(path, "overlapping_outputs")
+            if path.exists() and other.exists() and path.samefile(other):
+                raise RunError(path, "overlapping_outputs")
+
+
+def unoccupied(path: Path) -> None:
+    if path.exists() or path.is_symlink():
+        raise FileExistsError(EEXIST, "output_exists", path)
+
+
+def _is_run_directory(path: Path) -> bool:
+    if (path / ".checkpoint.jsonl").exists():
+        return True
+    manifest = path / "run.json"
+    if not manifest.exists():
+        return False
+    if RUN_DIRECTORY_NAME.fullmatch(path.name):
+        return True
+    try:
+        value = json.loads(read_artifact(manifest))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(value, dict) and bool(value.keys() & {"run_fingerprint", "publication"})
+
+
+def check_run_path(path: Path, *, root: Path, resume: bool = False) -> None:
+    locks = root / "logs/.locks"
+    lock_roots = (path_key(locks), path_key(locks.resolve()))
+    for candidate in {Path(os.path.abspath(path)), path.resolve()}:
+        parts = path_key(candidate)
+        if (
+            any(parts[: len(key)] == key for key in lock_roots)
+            or any(
+                name.startswith(".initializing-") or (name.startswith(".run-") and name.endswith(".pending"))
+                for name in parts
+            )
+            or any(_is_run_directory(parent) for parent in candidate.parents)
+            or (not resume and _is_run_directory(candidate))
         ):
-            raise RunError(path, "overlapping_outputs")
-        paths.append(path)
-    return tuple(paths)
+            raise RunError(path, "reserved_run_path")
 
 
-def json_text(data: object, *, ensure_ascii: bool = True) -> str:
+def private_destination(path: Path, *, root: Path) -> Path:
+    if path.is_symlink():
+        raise RunError(path, "unsafe_output_path")
+    if os.name == "nt" and any(
+        Path(part).is_reserved() or part.endswith((" ", ".")) or ":" in part
+        for part in path.parts
+        if part != path.anchor and part not in (".", "..")
+    ):
+        raise RunError(path, "invalid_output_path")
+    resolved = require_private_path(path, root=root)
+    if any(parent.exists() and not parent.is_dir() for parent in resolved.parents):
+        raise RunError(path, "invalid_output_parent")
+    return resolved
+
+
+def parse_lines(
+    raw: bytes, path: Path, code: str, *, require_lf: bool = False, first_line: int = 1
+) -> tuple[Record, ...]:
+    if not raw:
+        return ()
+    records = []
+    for line, value in enumerate(raw.removesuffix(b"\n").split(b"\n"), first_line):
+        location = f"{path}:{line}"
+        try:
+            records.append(parse_json_object(value.decode("utf-8"), location=location))
+        except (DataValidationError, UnicodeDecodeError):
+            raise RunError(location, code) from None
+    if require_lf and not raw.endswith(b"\n"):
+        raise RunError(location, code)
+    return tuple(records)
+
+
+def json_text(data: object, *, ensure_ascii: bool = True, canonical_numbers: bool = False) -> str:
     """Serialize JSON data with exact Decimal numbers."""
+    if canonical_numbers and isinstance(data, float):
+        data = Decimal(str(data))
     if isinstance(data, Decimal):
         if not data.is_finite():
             raise ValueError("non-finite JSON number")
+        if canonical_numbers and data == data.to_integral_value():
+            return str(int(data))
         return str(data)
+    options = {"ensure_ascii": ensure_ascii, "canonical_numbers": canonical_numbers}
     if isinstance(data, dict):
         return (
             "{"
             + ",".join(
-                json.dumps(key, ensure_ascii=ensure_ascii)
-                + ":"
-                + json_text(data[key], ensure_ascii=ensure_ascii)
+                json.dumps(key, ensure_ascii=ensure_ascii) + ":" + json_text(data[key], **options)
                 for key in sorted(data)
             )
             + "}"
         )
     if isinstance(data, (tuple, list)):
-        items = (json_text(item, ensure_ascii=ensure_ascii) for item in data)
+        items = (json_text(item, **options) for item in data)
         return "[" + ",".join(items) + "]"
     if isinstance(data, Path):
         data = str(data)
@@ -110,5 +197,390 @@ def json_text(data: object, *, ensure_ascii: bool = True) -> str:
     return json.dumps(data, ensure_ascii=ensure_ascii, allow_nan=False)
 
 
-def write_record(stream: TextIO, data: object) -> None:
-    stream.write(json_text(data) + "\n")
+def json_lines(records) -> bytes:
+    return b"".join((json_text(record, canonical_numbers=True) + "\n").encode("utf-8") for record in records)
+
+
+def fingerprint(data: object) -> str:
+    return sha256(json_text(data, canonical_numbers=True).encode("utf-8")).hexdigest()
+
+
+def save_bytes(path: Path, raw: bytes) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        with suppress(OSError):
+            path.unlink()
+        raise
+
+
+def read_artifact(path: Path) -> bytes:
+    flags = getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        if not S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise RunError(path, "invalid_run_artifact")
+        return stream.read()
+
+
+def sync_directory(path: Path) -> None:
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        if exc.errno not in (EINVAL, ENOTSUP, ENOSYS):
+            raise
+
+
+def install_new(source: Path, target: Path) -> None:
+    # Windows rename fails if the target exists. POSIX rename can overwrite.
+    install = os.rename if os.name == "nt" else getattr(os, "link", None)
+    if install is not None:
+        try:
+            install(source, target)
+            return
+        except OSError as exc:
+            if exc.errno not in (ENOTSUP, ENOSYS, EPERM):
+                raise
+    raise RunError(target, "atomic_install_unavailable")
+
+
+def verify_config_digest(actual: dict, location) -> None:
+    config, digest = actual.get("config"), actual.get("config_sha256")
+    if not isinstance(config, dict) or fingerprint(config) != digest:
+        raise RunError(location, "config_digest_mismatch")
+
+
+def compare_identity(expected: dict, actual: dict, location, prefix="") -> None:
+    for key, value in expected.items():
+        if not prefix and key in {"code_revision", "config", "config_sha256"}:
+            continue
+        label = "config" if not prefix and key == "effective_config" else key
+        name, saved = f"{prefix}{label}", actual.get(key)
+        if isinstance(value, dict) and isinstance(saved, dict) and value.keys() == saved.keys():
+            compare_identity(value, saved, location, f"{name}.")
+        elif key not in actual or fingerprint(value) != fingerprint(saved):
+            raise RunError(location, f"resume_mismatch: {name}")
+
+
+STAGES = {"baseline", "retrieval"}
+REPAIRS = frozenset({"bom", "markdown_fence"})
+REASONS = {
+    "client_error",
+    "transport_error",
+    "timeout",
+    "http_error",
+    "invalid_provider_response",
+    "credential_echo",
+    "invalid_choice_count",
+    "invalid_message_content",
+    "unexpected_tool_calls",
+    "invalid_finish_reason",
+    "truncated_response",
+    "invalid_request_unicode",
+    "invalid_unicode",
+    "invalid_json",
+    "schema_error",
+    "reference_error",
+    "context_missing_pin",
+    "context_budget_exceeded",
+    "context_no_block_fits",
+    "no_evidence",
+}
+RANKS = ("rank", "bm25_rank", "dense_rank")
+SCORES = ("score", "rrf_score", "bm25_score", "dense_score")
+TIMINGS = (
+    "index_seconds",
+    "bm25_seconds",
+    "dense_seconds",
+    "fusion_seconds",
+    "rerank_seconds",
+    "expansion_seconds",
+)
+
+
+def _member(value, allowed):
+    return isinstance(value, str) and value in allowed
+
+
+def _count(value):
+    return type(value) is int and value >= 0
+
+
+def _number(value):
+    return type(value) in (int, float, Decimal) and Decimal(str(value)).is_finite()
+
+
+def _duration(value):
+    return _number(value) and value >= 0
+
+
+def _sequence(value, check):
+    return isinstance(value, (list, tuple)) and all(check(item) for item in value)
+
+
+def _numeric_fields(source, fields, check):
+    return {key: source[key] for key in fields if key in source and check(source[key])}
+
+
+def safe_trace(trace, verified_bids):
+    instance = trace["instance_id"]
+    allowed = verified_bids.get(instance, ()) if isinstance(instance, str) else ()
+    stages = []
+    for stage in trace["stages"]:
+        item = stage["trace"]
+        safe = _numeric_fields(item, ("content_calls", "transport_attempts"), _count)
+        safe.update(_numeric_fields(item, ("total_latency_s",), _duration))
+        if "total_latency_s" in item and item["total_latency_s"] is None:
+            safe["total_latency_s"] = None
+        for key, value, allowed_codes in (
+            ("stage", item.get("stage"), STAGES),
+            ("call_type", item.get("call_type"), {"main_call"}),
+            ("reason", stage.get("reason"), REASONS),
+        ):
+            if _member(value, allowed_codes):
+                safe[key] = value
+        for key, check in (
+            ("context_bids", lambda value: _member(value, allowed)),
+            ("repairs", lambda value: _member(value, REPAIRS)),
+            ("attempt_latencies_s", _duration),
+        ):
+            values = item.get(key)
+            if isinstance(values, (list, tuple)):
+                safe[key] = [value for value in values if check(value)]
+        if isinstance(item.get("candidates"), list):
+            safe["candidates"] = [
+                {
+                    "bid": row["bid"],
+                    **_numeric_fields(row, RANKS, _count),
+                    **_numeric_fields(row, SCORES, _number),
+                }
+                for row in item["candidates"]
+                if isinstance(row, dict) and _member(row.get("bid"), allowed)
+            ]
+        if isinstance(item.get("timings"), dict):
+            safe["timings"] = _numeric_fields(item["timings"], TIMINGS, _duration)
+        stages.append(safe)
+    safe = {"stages": stages}
+    if _member(instance, verified_bids):
+        safe["instance_id"] = instance
+    return safe
+
+
+def _shape(value, *, optional=(), **checks):
+    return (
+        isinstance(value, dict)
+        and checks.keys() <= value.keys() <= checks.keys() | set(optional)
+        and all(check(value[key]) for key, check in checks.items())
+    )
+
+
+def _optional(check):
+    return lambda value: value is None or check(value)
+
+
+def _response(value):
+    # The journal and artifact digests cover the remaining private fields.
+    return isinstance(value, dict) and all(
+        key in value and (value[key] is None or _count(value[key]))
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+    )
+
+
+def validate_outcome(instance, result, trace, bids, validator, location, trace_location=None):
+    """Validate both baseline outcome shapes, including the answering context."""
+    if not isinstance(result, dict) or result.get("instance_id") != instance:
+        raise RunError(location, "invalid_checkpoint_outcome")
+    failure = "reason" in result
+    if failure:
+        if result.keys() != {"instance_id", "reason"} or not _member(result["reason"], REASONS):
+            raise RunError(location, "invalid_failure")
+    else:
+        try:
+            validate_schema(validator, result, location)
+        except DataValidationError:
+            raise RunError(location, "invalid_prediction") from None
+    error = RunError(trace_location or location, "invalid_checkpoint_trace")
+    if (
+        not isinstance(trace, dict)
+        or trace.keys() != {"instance_id", "stages"}
+        or trace["instance_id"] != instance
+    ):
+        raise error
+    stages = trace["stages"]
+    if not isinstance(stages, list) or len(stages) != 1:
+        raise error
+    stage = stages[0]
+    if not isinstance(stage, dict) or stage.keys() != {
+        "trace",
+        "reason" if failure else "record",
+    }:
+        raise error
+    item = stage["trace"]
+    if not _shape(
+        item,
+        optional=("candidates", "timings"),
+        stage=lambda value: value == "baseline",
+        call_type=lambda value: value == "main_call",
+        context_bids=lambda values: _sequence(values, lambda bid: _member(bid, bids[instance])),
+        content_calls=lambda count: _count(count) and count <= 1,
+        transport_attempts=_count,
+        attempt_latencies_s=lambda values: _sequence(values, _duration),
+        repairs=lambda values: _sequence(values, lambda value: _member(value, REPAIRS)),
+        total_latency_s=_optional(_duration),
+        response=_optional(_response),
+        request_settings=_optional(lambda value: isinstance(value, dict)),
+        budget=_optional(lambda value: isinstance(value, dict)),
+    ):
+        raise error
+    context = item["context_bids"]
+    if len(context) != len(set(context)) or (not item["content_calls"] and context):
+        raise error
+    if failure:
+        if stage["reason"] != result["reason"]:
+            raise error
+        return item["content_calls"]
+    if item["content_calls"] != 1 or item["response"] is None:
+        raise error
+    try:
+        validate_references("prediction", (Record(location, result),), {instance: context})
+    except DataValidationError:
+        raise RunError(location, "evidence_outside_context") from None
+    if not _shape(
+        stage["record"],
+        location=lambda value: isinstance(value, str),
+        data=lambda data: isinstance(data, dict),
+    ):
+        raise error
+    data = stage["record"]["data"]
+    if "instance_id" in data or fingerprint({**data, "instance_id": instance}) != fingerprint(result):
+        raise error
+    return 1
+
+
+def _artifact_rows(read, path):
+    raw = read(path)
+    return sha256(raw).hexdigest(), parse_lines(raw, path, "invalid_run_artifact", require_lf=True)
+
+
+def publication_record(provenance, hashes):
+    return {
+        "method": provenance["method"],
+        "inputs_sha256": provenance["identity"]["inputs_sha256"],
+        "sha256": hashes,
+    }
+
+
+def final_fingerprint(provenance, publication):
+    return fingerprint(
+        {
+            "run_fingerprint": provenance["run_fingerprint"],
+            "publication": publication,
+        }
+    )
+
+
+def read_manifest(read, path):
+    _, records = _artifact_rows(read, path)
+    if len(records) != 1:
+        raise RunError(path, "invalid_manifest")
+    manifest = records[0].data
+    verify_config_digest(manifest, path)
+    return manifest
+
+
+def verify_committed(read, finals, provenance, bids, validator):
+    path = finals["manifest"]
+    manifest = read_manifest(read, path)
+    compare_identity(provenance, manifest, path)
+    publication = manifest.get("publication")
+    expected = publication.get("sha256") if isinstance(publication, dict) else None
+    if not isinstance(expected, dict):
+        raise RunError(path, "invalid_publication")
+    hashes, results, traces = {}, {}, {}
+    for kind in ("predictions", "failures", "trace", "sanitized_export"):
+        if kind not in finals:
+            continue
+        hashes[kind], rows = _artifact_rows(read, finals[kind])
+        if kind == "sanitized_export":
+            continue
+        destination = traces if kind == "trace" else results
+        for row in rows:
+            instance = row.data.get("instance_id")
+            if not isinstance(instance, str) or instance not in bids:
+                raise RunError(row.location, "unknown_instance_id")
+            if instance in destination:
+                raise RunError(row.location, "duplicate_outcome")
+            if kind != "trace" and ("reason" in row.data) != (kind == "failures"):
+                raise RunError(row.location, "invalid_outcome_stream")
+            destination[instance] = row
+    if results.keys() != bids.keys() or traces.keys() != results.keys():
+        raise RunError(path, "incomplete_publication")
+    for instance, row in results.items():
+        validate_outcome(
+            instance,
+            row.data,
+            traces[instance].data,
+            bids,
+            validator,
+            row.location,
+            traces[instance].location,
+        )
+    for kind, digest in hashes.items():
+        if expected.get(kind) != digest:
+            raise RunError(finals[kind], "artifact_digest_mismatch")
+    written = sum("reason" not in row.data for row in results.values())
+    if (
+        publication_record(provenance, hashes) != publication
+        or final_fingerprint(provenance, publication) != manifest.get("final_fingerprint")
+        or manifest.get("written") != written
+        or manifest.get("failed") != len(results) - written
+    ):
+        raise RunError(path, "invalid_publication")
+    return manifest
+
+
+def verify_artifact(read, path, raw):
+    actual = read(path)
+    if actual != raw:
+        lines = zip_longest(actual.splitlines(keepends=True), raw.splitlines(keepends=True))
+        line = next(i for i, (left, right) in enumerate(lines, 1) if left != right)
+        raise RunError(f"{path}:{line}", "publication_artifact_mismatch")
+
+
+def read_checkpoint(read, path, provenance):
+    location = f"{path}:1"
+    try:
+        header, newline, journal = read(path).partition(b"\n")
+        records = parse_lines(header + newline, path, "invalid_checkpoint", require_lf=True)
+        meta = records[0].data if records else {}
+        if (
+            meta.keys() != {"provenance", "started_utc", "ended_utc", "sha256"}
+            or not isinstance(meta["provenance"], dict)
+            or meta["provenance"].keys() != provenance.keys()
+        ):
+            raise ValueError
+        dates = [meta["started_utc"]]
+        if meta["ended_utc"] is not None:
+            dates.append(meta["ended_utc"])
+        if any(datetime.fromisoformat(date).utcoffset() is None for date in dates):
+            raise ValueError
+    except (FileNotFoundError, ValueError, TypeError) as exc:
+        if isinstance(exc, RunError):
+            raise
+        raise RunError(location, "invalid_checkpoint") from None
+    verify_config_digest(meta["provenance"], location)
+    compare_identity(provenance, meta["provenance"], location)
+    rows = parse_lines(journal, path, "invalid_checkpoint", require_lf=True, first_line=2)
+    return meta, journal, rows

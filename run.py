@@ -3,30 +3,30 @@
 import argparse
 import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
-from hashlib import sha256
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from functools import partial
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from types import SimpleNamespace
 from typing import TextIO
 
 from src.baseline import BASELINE_PROMPT, run_baseline
-from src.llm import (
-    Completion,
-    FakeClient,
-    LLMClient,
-    PredictionOutcome,
-    RunOutcome,
+from src.llm import Completion, FakeClient, LLMClient
+from src.paper_loader import Claim, PaperInput, PaperLoader, bids_by_instance
+from src.retrieval import RetrievalConfig
+from src.run_config import (
+    Config,
+    Method,
+    build_identity,  # noqa: F401 (used by existing callers)
+    build_provenance,
 )
-from src.paper_loader import PaperInput, PaperLoader
-from src.run_config import Config, resolve_config
-from src.run_files import ROOT, RunError, fresh_paths, json_text, write_record
+from src.run_files import ROOT, RunError, check_run_path, parse_lines
+from src.run_store import check_run_paths, open_run
 from src.validation import (
     DataValidationError,
-    JsonObject,
     Schemas,
-    read_records,
+    parse_json_object,
     validate_instance_ids,
     validate_schema,
 )
@@ -47,40 +47,8 @@ class RunPaths:
     failures: Path
     log_dir: Path
     resume: bool = False
-
-
-@dataclass(frozen=True)
-class AlgorithmIdentity:
-    source_sha256: dict[str, str]
-    prompt_sha256: dict[str, str]
-    config_sha256: str
-
-    @property
-    def fingerprint(self) -> str:
-        return _fingerprint(asdict(self))
-
-
-@dataclass(frozen=True)
-class RunIdentity:
-    algorithm: AlgorithmIdentity
-    inputs_sha256: str
-    papers_lock_sha256: str
-    split: str
-    seed: int | None
-
-    @property
-    def fingerprint(self) -> str:
-        return _fingerprint(asdict(self))
-
-
-type MethodHandler = Callable[[PaperInput, Completion, Schemas], RunOutcome]
-
-
-@dataclass(frozen=True)
-class Method:
-    handler: MethodHandler
-    sources: tuple[str, ...]
-    prompts: Mapping[str, str]
+    sanitized_export: Path | None = None
+    retry_interrupted: bool = False
 
 
 METHODS = {
@@ -90,54 +58,13 @@ METHODS = {
             "src/baseline.py",
             "src/retrieval.py",
             "src/retrieval_lexical.py",
+            "src/retrieval_dense.py",
+            "src/retrieval_structure.py",
             "src/prep/lexical.py",
         ),
         {"baseline": BASELINE_PROMPT},
     ),
 }
-SHARED_SOURCES = (
-    "run.py",
-    "src/run_config.py",
-    "src/run_files.py",
-    "src/llm.py",
-    "src/context.py",
-    "src/paper_loader.py",
-    "src/validation.py",
-    "schemas/claim_input.schema.json",
-    "schemas/paper.schema.json",
-    "schemas/prediction.schema.json",
-)
-
-
-def _fingerprint(data: JsonObject) -> str:
-    return sha256(json_text(data).encode("utf-8")).hexdigest()
-
-
-def build_identity(config: Config, inputs: bytes, *, method: Method) -> RunIdentity:
-    settings = asdict(config)
-    del settings["split"], settings["seed"]
-    settings["context_counter_method"] = config.context_counter_method
-    return RunIdentity(
-        algorithm=AlgorithmIdentity(
-            source_sha256={
-                name: sha256(
-                    (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
-                ).hexdigest()
-                for name in (*SHARED_SOURCES, *method.sources)
-            },
-            prompt_sha256={
-                name: sha256(prompt.encode("utf-8")).hexdigest()
-                for name, prompt in method.prompts.items()
-            },
-            config_sha256=_fingerprint(settings),
-        ),
-        inputs_sha256=sha256(inputs).hexdigest(),
-        papers_lock_sha256=sha256(
-            (ROOT / "data/papers/papers.lock").read_bytes()
-        ).hexdigest(),
-        split=config.split,
-        seed=config.seed,
-    )
 
 
 def build_client(config: Config, client: LLMClient | None = None) -> LLMClient:
@@ -146,70 +73,63 @@ def build_client(config: Config, client: LLMClient | None = None) -> LLMClient:
     return FakeClient((EXAMPLE_ANSWER,)) if client is None else client
 
 
-def _input_location(error: DataValidationError, snapshot: Path, original: Path) -> str:
-    prefix = f"{snapshot}:"
-    message = str(error)
-    position = (
-        re.match(r"(\d+(?::\d+)?): ", message[len(prefix) :])
-        if message.startswith(prefix)
-        else None
-    )
-    return f"{original}:{position[1]}" if position else str(original)
+class SyntheticPaperLoader(PaperLoader):
+    def _resolve_article_path(self, article_path: str | Path) -> Path:
+        resolved = super()._resolve_article_path(article_path)
+        if resolved != ROOT / EXAMPLE_PAPER:
+            raise DataValidationError("unexpected synthetic paper path")
+        return resolved
 
 
-def _load_synthetic(
-    inputs: Path, snapshot: bytes, directory: Path, schemas: Schemas
-) -> tuple[PaperInput, ...]:
-    # The loader takes a path. Reopen only this private copy of the checked bytes.
-    with NamedTemporaryFile(
-        mode="wb", dir=directory, prefix=".inputs-", delete_on_close=False
-    ) as stream:
-        stream.write(snapshot)
-        stream.close()
-        temp = Path(stream.name)
+def _record_error(error: DataValidationError, path: Path, code: str) -> RunError:
+    match = re.search(rf"{re.escape(str(path))}:(\d+(?::\d+)?): ", str(error))
+    return RunError(f"{path}:{match[1]}" if match else path, code)
+
+
+def _load_synthetic(inputs: Path, snapshot: bytes, schemas: Schemas) -> tuple[PaperInput, ...]:
+    records = parse_lines(snapshot, inputs, "invalid_input_json")
+    if not records:
+        raise RunError(inputs, "empty_input")
+    validator = schemas.validator("input")
+    for record in records:
+        data = record.data
         try:
-            records = read_records(temp, jsonl=True)
-        except DataValidationError as exc:
-            raise RunError(
-                _input_location(exc, temp, inputs), "invalid_input_json"
-            ) from None
-        if not records:
-            raise RunError(inputs, "empty_input")
-        validator = schemas.validator("input")
-        for line, record in enumerate(records, start=1):
-            location = f"{inputs}:{line}"
-            data = record.data
+            validate_schema(validator, data, record.location)
+        except DataValidationError:
+            raise RunError(record.location, "invalid_input_schema") from None
+        if not data["instance_id"].strip():
+            raise RunError(record.location, "blank_instance_id")
+        if data["paper_id"] != "SYNTH_P01" or data["article_path"] != EXAMPLE_PAPER:
+            raise RunError(record.location, "unsupported_synthetic_paper")
+    try:
+        validate_instance_ids(records)
+    except DataValidationError as exc:
+        raise _record_error(exc, inputs, "duplicate_instance_id") from None
+
+    loader = SyntheticPaperLoader(ROOT, schemas)
+    examples = []
+    for record in records:
+        data = record.data
+        claim = Claim(data["instance_id"], data["paper_id"], data["article_path"], **data["claim"])
+        if not examples:
             try:
-                validate_schema(validator, data, location)
+                paper = loader.load_paper_for(claim)
             except DataValidationError:
-                raise RunError(location, "invalid_input_schema") from None
-            if not data["instance_id"].strip():
-                raise RunError(location, "blank_instance_id")
-            if data["paper_id"] != "SYNTH_P01" or data["article_path"] != EXAMPLE_PAPER:
-                raise RunError(location, "unsupported_synthetic_paper")
-        try:
-            validate_instance_ids(records)
-        except DataValidationError as exc:
-            raise RunError(
-                _input_location(exc, temp, inputs), "duplicate_instance_id"
-            ) from None
-        try:
-            return PaperLoader(ROOT, schemas).load_inputs(temp)
-        except DataValidationError as exc:
-            raise RunError(
-                _input_location(exc, temp, inputs), "paper_load_error"
-            ) from None
+                raise RunError(record.location, "paper_load_error") from None
+        examples.append(PaperInput(claim, paper))
+    return tuple(examples)
 
 
 def run(config: Config, paths: RunPaths, *, client: LLMClient | None = None) -> int:
+    check_run_paths(paths, root=ROOT)
+    if config.tokenizer_path is not None:
+        check_run_path(config.tokenizer_path, root=ROOT)
     method = METHODS.get(config.method)
     if method is None:
         raise RunError("method", "unsupported_method")
     client = build_client(config, client)
     if config.split != "synthetic":
         raise RunError("split", "unsupported_split")
-    if paths.resume:
-        raise RunError("resume", "unsupported_resume")
 
     backend = getattr(client, "backend", None)
     if backend != config.backend or (backend == "fake") != (type(client) is FakeClient):
@@ -227,88 +147,34 @@ def run(config: Config, paths: RunPaths, *, client: LLMClient | None = None) -> 
         framing_allowance_tokens=config.framing_allowance_tokens,
     )
 
-    started = datetime.now(UTC)
     inputs = paths.inputs.resolve()
-    if (
-        inputs != EXAMPLE_INPUT
-        or (ROOT / EXAMPLE_PAPER).resolve() != ROOT / EXAMPLE_PAPER
-    ):
+    if inputs != EXAMPLE_INPUT:
+        if paths.resume:
+            raise RunError("resume", "unsupported_resume")
         raise RunError(inputs, "synthetic_input_required")
+
     snapshot = inputs.read_bytes()
-    identity = build_identity(config, snapshot, method=method)
-    algorithm_fingerprint = identity.algorithm.fingerprint
-    run_fingerprint = identity.fingerprint
-    predictions, failures, directory = fresh_paths(
-        paths.predictions,
-        paths.failures,
-        paths.log_dir / f"{config.method}-{run_fingerprint}",
-        root=ROOT,
-    )
     schemas = Schemas(ROOT / "schemas")
-    directory.mkdir(parents=True, exist_ok=False)
-    try:
-        examples = _load_synthetic(inputs, snapshot, directory, schemas)
-    except (RunError, OSError):
-        directory.rmdir()
-        raise
-    for path in (predictions, failures):
-        path.parent.mkdir(parents=True, exist_ok=True)
-
-    written = failed = content_calls = transport_attempts = repairs = 0
-    with (
-        predictions.open("x", encoding="utf-8", newline="\n") as output,
-        failures.open("x", encoding="utf-8", newline="\n") as errors,
-        (directory / "trace.jsonl").open("x", encoding="utf-8", newline="\n") as log,
-    ):
+    examples = _load_synthetic(inputs, snapshot, schemas)
+    provenance = build_provenance(config, inputs, snapshot, method, examples)
+    with open_run(paths, provenance, bids_by_instance(examples), schemas, root=ROOT) as store:
         for example in examples:
-            outcome = method.handler(example, completion, schemas)
-            stages = [stage.trace for stage in outcome.stages]
-            content_calls += sum(stage.content_calls for stage in stages)
-            transport_attempts += sum(stage.transport_attempts for stage in stages)
-            repairs += sum(len(stage.repairs) for stage in stages)
-            write_record(
-                log,
-                {
-                    "instance_id": outcome.instance_id,
-                    "stages": [asdict(stage) for stage in outcome.stages],
-                },
-            )
-            if isinstance(outcome, PredictionOutcome):
-                write_record(output, outcome.prediction.data)
-                written += 1
-            else:
-                write_record(
-                    errors,
-                    {"instance_id": outcome.instance_id, "reason": outcome.reason},
+            instance = example.claim.instance_id
+            if instance not in store.outcomes and store.committed is None:
+                sender = SimpleNamespace(
+                    backend=backend,
+                    prepare=client.prepare,
+                    send=partial(store.send, instance, client),
                 )
-                failed += 1
-
-    ended = datetime.now(UTC)
-    manifest = {
-        "method": config.method,
-        "backend": backend,
-        "input": str(inputs),
-        "output": str(predictions),
-        "failures": str(failures),
-        "config": asdict(config),
-        "identity": asdict(identity),
-        "algorithm_fingerprint": algorithm_fingerprint,
-        "run_fingerprint": run_fingerprint,
-        "started_utc": started.isoformat(),
-        "ended_utc": ended.isoformat(),
-        "processed": written + failed,
-        "written": written,
-        "failed": failed,
-        "content_calls": content_calls,
-        "transport_attempts": transport_attempts,
-        "format_repairs": repairs,
-    }
-    with (directory / "run.json").open("x", encoding="utf-8", newline="\n") as stream:
-        write_record(stream, manifest)
+                store.record(method.handler(example, replace(completion, client=sender), schemas))
+        manifest = store.publish()
+    written, failed = manifest["written"], manifest["failed"]
     _print_cli(
-        f"Wrote {written} prediction(s), {failed} failure(s). Logs: {directory}",
+        f"Wrote {written} prediction(s), {failed} failure(s). Logs: {store.directory}",
         sys.stdout,
     )
+    if store.cleanup_error is not None:
+        _print_cli(f"Warning: {store.cleanup_error}: cleanup_failed", sys.stderr)
     return int(bool(failed))
 
 
@@ -320,8 +186,73 @@ def _print_cli(message: str, stream: TextIO) -> None:
     )
 
 
+def resolve_config(args: argparse.Namespace) -> Config:
+    """Resolve defaults, JSON config, then explicit CLI overrides."""
+    data = {}
+    if args.config is not None:
+        try:
+            data = parse_json_object(args.config.read_text(encoding="utf-8"), location=str(args.config)).data
+        except (DataValidationError, UnicodeDecodeError):
+            raise RunError(args.config, "invalid_config_json") from None
+        except OSError:
+            raise RunError(args.config, "config_read_error") from None
+    retrieval = data.pop("retrieval", {})
+    if not isinstance(retrieval, dict):
+        raise TypeError("retrieval config must be a JSON object")
+    retrieval.setdefault("local_files_only", True)
+    if retrieval.get("cache_dir") is not None:
+        retrieval["cache_dir"] = Path(retrieval["cache_dir"])
+    for field in ("rerank", "expand", "local_files_only"):
+        if field in retrieval and type(retrieval[field]) is not bool:
+            raise ValueError(f"retrieval.{field} must be a boolean")
+    retrieval = {
+        key: float(value) if isinstance(value, Decimal) else value for key, value in retrieval.items()
+    }
+    if args.retrieval is not None:
+        retrieval["mode"] = args.retrieval
+    top_k = args.top_k
+    if top_k is not None:
+        retrieval["top_k"] = top_k
+    if type(retrieval.get("top_k", 1)) is not int or retrieval.get("top_k", 1) < 1:
+        raise RunError("top-k" if top_k is not None else "config", "invalid_argument")
+    for field in (
+        "method",
+        "backend",
+        "model",
+        "split",
+        "temperature",
+        "max_tokens",
+        "context_budget_tokens",
+        "seed",
+    ):
+        value = getattr(args, field)
+        if value is not None:
+            data[field] = value
+    if isinstance(data.get("temperature"), Decimal):
+        data["temperature"] = float(data["temperature"])
+    if data.get("tokenizer_path") is not None:
+        if not isinstance(data["tokenizer_path"], str) or not data["tokenizer_path"]:
+            raise ValueError("tokenizer_path must be a nonempty path")
+        data["tokenizer_path"] = Path(data["tokenizer_path"])
+    data.setdefault("model", "fake" if data.get("backend", "fake") == "fake" else None)
+    config = Config(**data, retrieval=RetrievalConfig(**retrieval))
+    if type(config.response_format_json) is not bool:
+        raise RunError("config", "invalid_argument")
+    checks = {
+        "max_tokens": lambda value: type(value) is int and value > 0,
+        "context_budget_tokens": lambda value: type(value) is int and value > 0,
+        "seed": lambda value: value is None or type(value) is int,
+        "temperature": lambda value: type(value) in (int, float) and 0 <= value <= 2,
+    }
+    for field, check in checks.items():
+        if not check(getattr(config, field)):
+            option = field.replace("_", "-") if getattr(args, field, None) is not None else "config"
+            raise RunError(option, "invalid_argument")
+    return config
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, exit_on_error=False)
     parser.add_argument("--method", choices=("baseline", "agent"), required=True)
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -333,25 +264,54 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-tokens", type=int)
     parser.add_argument("--context-budget-tokens", type=int)
     parser.add_argument("--seed", type=int)
-    parser.add_argument(
-        "--split", choices=("synthetic", "development", "control", "all")
-    )
+    parser.add_argument("--split", choices=("synthetic", "development", "control", "all"))
     parser.add_argument("--retrieval", choices=("bm25", "dense", "hybrid"))
     parser.add_argument("--top-k", type=int)
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--log-dir", type=Path, default=ROOT / "logs/runs")
-    args = parser.parse_args(argv)
+    parser.add_argument("--retry-interrupted", action="store_true")
+    parser.add_argument("--sanitized-export", type=Path)
+    parser.add_argument(
+        "--log-dir",
+        type=Path,
+        help="log parent for a fresh run or exact run directory with --resume",
+    )
+    try:
+        args = parser.parse_args(argv)
+    except argparse.ArgumentError as exc:
+        if exc.argument_name in {
+            "--method",
+            "--backend",
+            "--split",
+            "--retrieval",
+            "--model",
+            "--temperature",
+            "--max-tokens",
+            "--context-budget-tokens",
+            "--seed",
+            "--top-k",
+        }:
+            _print_cli(f"{exc.argument_name}: invalid_argument", sys.stderr)
+            return 2
+        parser.error(str(exc))
     try:
         if not args.output.name:
             raise RunError(args.output, "invalid_output_path")
+        if args.resume and args.log_dir is None:
+            raise RunError("log-dir", "run_log_dir_required")
+        if args.retry_interrupted and not args.resume:
+            raise RunError("retry-interrupted", "resume_required")
         paths = RunPaths(
             args.input,
             args.output,
             args.failures or args.output.with_suffix(".failures.jsonl"),
-            args.log_dir,
+            args.log_dir or ROOT / "logs/runs",
             args.resume,
+            args.sanitized_export,
+            args.retry_interrupted,
         )
         try:
+            if args.config is not None:
+                check_run_path(args.config, root=ROOT)
             config = resolve_config(args)
         except RunError:
             raise
@@ -361,9 +321,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except RunError as exc:
         diagnostic = exc
     except FileExistsError as exc:
-        diagnostic = RunError(exc.filename or "output", "output_exists")
+        diagnostic = RunError(Path(exc.filename) if exc.filename else "output", "output_exists")
     except OSError as exc:
-        diagnostic = RunError(exc.filename or "run", "io_error")
+        diagnostic = RunError(Path(exc.filename) if exc.filename else "run", "io_error")
     _print_cli(str(diagnostic), sys.stderr)
     return 1
 
