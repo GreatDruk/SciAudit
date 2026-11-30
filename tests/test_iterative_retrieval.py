@@ -172,6 +172,9 @@ def test_search_terminal_paths_use_only_the_same_comparison_answer(
     assert len(client.calls) == check_trace(outcome, example, schemas, **settings) == 4
     assert len(retriever.calls) == 1 + expected_searches
     assert outcome.stages[4].trace.preliminary == parsed(PRELIMINARY)
+    if expected_searches and reason is None:
+        # No new block: nothing was packed for a final request.
+        assert outcome.stages[-1].record.data == {"new_context_bids": []}
     if reason is None:
         assert isinstance(outcome, PredictionOutcome)
         assert outcome.prediction.data == {**parsed(FALLBACK), "instance_id": "demo_01"}
@@ -379,3 +382,10 @@ def test_full_run_publishes_refined_outcome_and_reopens_it(tmp_path, monkeypatch
     unused = FakeClient([])
     assert runner.run(config, resumed, client=unused) == expected_rc
     assert not unused.calls
+
+
+def test_more_than_one_extra_iteration_is_refused(example, schemas):
+    with pytest.raises(ValueError, match="agent_max_iterations"):
+        runner.Config(method="agent", agent_max_iterations=2)
+    with pytest.raises(ValueError, match="max_iterations"):
+        run(example, schemas, (("b001",),), request(FALLBACK), max_iterations=2)

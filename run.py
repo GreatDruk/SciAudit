@@ -351,7 +351,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="skip refined searches and use the comparison's validated prediction",
     )
-    parser.add_argument("--agent-max-iterations", type=int, help="limit additional retrieval rounds")
+    parser.add_argument("--agent-max-iterations", type=int, choices=(0, 1), help="additional retrieval rounds")
     parser.add_argument("--agent-max-content-calls", type=int, help="limit content calls per claim")
     parser.add_argument("--split", choices=("synthetic", "development", "control", "all"))
     parser.add_argument("--retrieval", choices=("bm25", "dense", "hybrid"))

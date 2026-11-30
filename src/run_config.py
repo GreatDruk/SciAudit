@@ -73,6 +73,8 @@ class Config:
             value = getattr(self, name)
             if type(value) is not int or value < 0:
                 raise ValueError(f"{name} must be a nonnegative integer")
+        if self.agent_max_iterations > 1:
+            raise ValueError("agent_max_iterations must be 0 or 1")
         if type(self.framing_allowance_tokens) is not int or self.framing_allowance_tokens < 0:
             raise ValueError("framing_allowance_tokens must be a nonnegative integer")
         if self.frozen_identity is not None and not isinstance(self.frozen_identity, Mapping):

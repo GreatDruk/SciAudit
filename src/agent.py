@@ -213,6 +213,8 @@ def run_agent(
     for name, value in (("max_iterations", max_iterations), ("max_content_calls", max_content_calls)):
         if type(value) is not int or value < 0:
             raise ValueError(f"{name} must be a nonnegative integer")
+    if max_iterations > 1:
+        raise ValueError("max_iterations must be 0 or 1")
     instance_id = example.claim.instance_id
     retriever = _default_retriever() if retriever is None else retriever
     # Each successful content stage dispatches exactly once. Retrieval never dispatches.
