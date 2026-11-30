@@ -1,6 +1,6 @@
 # SciAudit Student — шаблон для разметки научных статей
 
-Этот репозиторий сохраняет структуру, JSON-схемы и синтетические примеры учебного шаблона. Реализованы подготовка данных, загрузка статей, валидация, поиск evidence и оценка результатов.
+Этот репозиторий сохраняет структуру, JSON-схемы и синтетические примеры учебного шаблона. Реализованы подготовка данных, загрузка статей, валидация, поиск evidence, baseline и агент, оценка результатов, проверка устойчивости и комплектности материалов для сдачи.
 
 ## Задача
 
@@ -12,8 +12,8 @@
 
 - `src/paper_loader.py` — загрузка статьи, представленной полным набором текстовых и табличных блоков.
 - `src/retrieval.py` — самостоятельный поиск релевантных блоков статьи, **без готового evidence на входе**.
-- `src/baseline.py` — один вызов LLM с полной статьёй и `claim`.
-- `src/agent.py` — отдельные этапы retrieval → verdict → self-check с сохранением промежуточных результатов.
+- `src/baseline.py` — один вызов LLM с `claim` и полной статьёй, если она помещается в бюджет контекста. При превышении бюджета блоки отбираются с помощью BM25.
+- `src/agent.py` — Claim Analysis, retrieval, Verification и Self-check с сохранением промежуточных результатов. При необходимости агент уточняет поиск и повторно проверяет вердикт.
 - `src/validation.py` — контроль формата данных и существования ссылок на блоки `bid`.
 - `run.py` — единый CLI-запуск baseline/agent.
 - `scripts/validate.py`, `scripts/check_submission.py`, `scripts/score.py` — проверка данных, комплектности и метрик.
@@ -165,7 +165,9 @@ python scripts/annotate.py merge --output outputs/manual.jsonl outputs/student_0
 | Исправление LLM или агента | Открывает соответствующий raw-ответ из `llm_raw.jsonl` или `agent_raw.jsonl`. Экспортирует исправленную запись с фактическими изменениями. |
 | Согласование final | Автор собирает итог из своей ручной записи и проверенного `reviews.jsonl`. Расхождения требуют согласования с проверяющим. |
 
-## Ожидаемые команды запуска (реализуют студенты)
+Сохраните исправления LLM и агента для сдачи в `llm_corrected.jsonl` и `agent_corrected.jsonl` соответственно. Для claim с техническим отказом исправление недоступно. В режиме final автор видит предложенные в review вердикт и evidence. Сохраните согласованную разметку в `final_annotations.jsonl`.
+
+## Команды запуска
 
 ```bash
 python -m pip install -r requirements.txt
@@ -174,6 +176,80 @@ python run.py --method agent --input data/submission/inputs.jsonl --output data/
 python scripts/check_submission.py --data-dir data/submission
 ```
 
-Эти команды **не будут работать до написания соответствующего Python-кода**.
+Для реального запуска добавьте `--config` с согласованными моделью и провайдером. До запуска завершите независимую ручную разметку выбранных claims и проверьте согласованную конфигурацию на синтетическом примере через выбранного провайдера. Для нового прогона указывайте свободный путь вывода. Команды с рабочими путями из задания приведены ниже. После прогона перенесите выбранные результаты в комплект для сдачи.
+
+```bash
+python run.py --method baseline --input data/submission/inputs.jsonl --output outputs/llm_raw.jsonl
+python run.py --method agent --input data/submission/inputs.jsonl --output outputs/agent_raw.jsonl
+```
+
+По умолчанию для учебного примера выбирается synthetic, для рабочего набора — development. Явно укажите `--split synthetic` для `data/examples/inputs.jsonl` или `--split development` для настройки на рабочих статьях без MELON. После согласования контрольного прогона используйте `--split control` для одной контрольной статьи или `--split all` для полного набора. Оба режима требуют совпадающую зафиксированную конфигурацию через `--frozen-identity` или поле `frozen_identity` в JSON-конфиге. Проверяются отпечаток алгоритма, хеш `papers.lock` и модель.
+
+У агента `--no-self-check` завершает работу после Verification. Флаг `--no-iterative-retrieval` сохраняет Self-check и отключает уточняющий поиск.
+
+Завершённый запуск сохраняет predictions, отдельный `*.failures.jsonl`, `run.json` и `trace.jsonl`. Если есть технические отказы, команда возвращает код 1. Для оценки передайте файл отказов в `score.py --failures`. Для возобновления повторите исходные параметры с `--resume` и укажите в `--log-dir` точную директорию из строки `Logs:`. CLI сверяет параметры и данные запуска, затем пропускает сохранённые predictions и отказы. Если вызов был начат, но его результат не был записан, для продолжения нужен `--retry-interrupted` вместе с `--resume`. Повторный вызов может быть оплачен повторно.
+
+`check_submission.py` проверяет комплектность материалов и сверяет raw-ответы с артефактами завершённых запусков. Если логи лежат вне стандартного `logs/runs`, передайте `--runs-dir` с родительской папкой директорий, напечатанных после `Logs:`.
+
+## Сквозная проверка на синтетическом примере
+
+Оба метода используют FakeClient и BM25. Скрипты проверяют формат ответов и вычисляют метрики по синтетической разметке и файлу отказов.
+
+```bash
+work=$(mktemp -d outputs/synthetic.XXXXXX)
+for method in baseline agent; do
+  raw=agent_raw
+  if [ "$method" = baseline ]; then raw=llm_raw; fi
+  python run.py --method "$method" --split synthetic --backend fake --retrieval bm25 \
+    --input data/examples/inputs.jsonl --output "$work/$raw.jsonl" --log-dir "$work/runs"
+  python scripts/validate.py --kind prediction --path "$work/$raw.jsonl" \
+    --inputs data/examples/inputs.jsonl
+  python scripts/score.py --gold data/examples/final_annotations.jsonl --pred "$work/$raw.jsonl" \
+    --inputs data/examples/inputs.jsonl --failures "$work/$raw.failures.jsonl" > "$work/$raw.score.json"
+done
+```
+
+В том же терминале проверьте, что сырой ответ baseline связан с завершённым запуском. Проверка вернёт код 1 и перечислит недостающие материалы учебного комплекта.
+
+```bash
+mkdir "$work/checker"
+cp data/examples/inputs.jsonl data/examples/paper_sources.jsonl "$work/llm_raw.jsonl" "$work/checker/"
+python scripts/check_submission.py --data-dir "$work/checker" --runs-dir "$work/runs"
+```
+
+## Проверка устойчивости
+
+Подготовьте перефразировки как минимум для восьми исходных claims в JSONL с полями `source_instance_id` и `paraphrase`. Для каждого claim нужны перефразировка и нейтральное изменение формата статьи. Следующие команды показывают создание одного файла статьи и сборку вариантов. Укажите путь к файлу перефразировок в `paraphrases` и добавьте в `--format-map` соответствие для каждой выбранной статьи.
+
+```bash
+mkdir -p data/robustness/papers
+python scripts/make_format_variant.py --paper data/papers/particle_transformer.json \
+  --out data/robustness/papers/particle_transformer.json
+python scripts/build_robustness_inputs.py --inputs data/submission/inputs.jsonl \
+  --paraphrases "$paraphrases" \
+  --format-map particle_transformer=data/robustness/papers/particle_transformer.json \
+  --out-dir data/robustness
+```
+
+Независимый проверяющий подтверждает эквивалентность в `manifest.jsonl` и оформляет `approvals.jsonl` для проверенных версий. Для прогона на development укажите путь к зафиксированному конфигу в `agent_config`. При каждом повторе используйте новые пути вывода.
+
+```bash
+python run.py --method agent --split development --config "$agent_config" \
+  --input data/submission/inputs.jsonl --output outputs/robustness-original.jsonl
+python run.py --method agent --split development --config "$agent_config" \
+  --input data/robustness/inputs.jsonl --output outputs/robustness-variant.jsonl
+```
+
+Для отчёта подставьте в `original_run` и `variant_run` директории из `Logs:`. При нескольких повторах передайте по одному флагу каждого вида на повтор в одинаковом порядке.
+
+```bash
+python scripts/robustness_report.py --original-run "$original_run" --variant-run "$variant_run" \
+  --manifest data/robustness/manifest.jsonl --approvals data/robustness/approvals.jsonl \
+  --gold data/submission/final_annotations.jsonl --out outputs/robustness.json
+```
+
+## Не проверено
+
+Остаются непроверенными запуск через реального провайдера, полный корпус и прогон на зафиксированной контрольной выборке, E5, Windows и отображение предложений для final в браузере. Разрешение на передачу текста D-GARA провайдеру ещё не подтверждено.
 
 Не коммитьте API-ключи, секреты и полные тексты статей без права на распространение.
