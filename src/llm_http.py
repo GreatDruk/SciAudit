@@ -119,6 +119,65 @@ class InvalidBodyFraming(ValueError):
     """The body length disagrees with its HTTP framing."""
 
 
+_MAX_FRAMING_LINE = 64 * 1024
+_CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]+")
+
+
+def _read_framing_line(
+    read: Callable[[int], bytes], remaining: Callable[[], float]
+) -> bytes:
+    line = bytearray()
+    while len(line) <= _MAX_FRAMING_LINE:
+        remaining()
+        byte = read(1)
+        remaining()
+        if not byte:
+            raise InvalidBodyFraming
+        line += byte
+        if byte == b"\n":
+            if not line.endswith(b"\r\n"):
+                raise InvalidBodyFraming
+            return bytes(line)
+    raise InvalidBodyFraming
+
+
+def _read_exact(
+    read: Callable[[int], bytes], size: int, remaining: Callable[[], float]
+) -> bytes:
+    data = bytearray()
+    while len(data) < size:
+        remaining()
+        piece = read(size - len(data))
+        remaining()
+        if not piece:
+            raise InvalidBodyFraming
+        data += piece
+    return bytes(data)
+
+
+def _read_chunked(
+    read: Callable[[int], bytes],
+    remaining: Callable[[], float],
+    max_bytes: int,
+) -> bytes:
+    body = bytearray()
+    while True:
+        size_text = _read_framing_line(read, remaining)[:-2].split(b";", 1)[0]
+        if not _CHUNK_SIZE.fullmatch(size_text):
+            raise InvalidBodyFraming
+        size = int(size_text, 16)
+        if size == 0:
+            # Last chunk followed by optional trailers and a blank line.
+            while _read_framing_line(read, remaining) != b"\r\n":
+                pass
+            return bytes(body)
+        if size > max_bytes - len(body):
+            raise InvalidBodyFraming
+        body += _read_exact(read, size, remaining)
+        if _read_exact(read, 2, remaining) != b"\r\n":
+            raise InvalidBodyFraming
+
+
 _remaining: ContextVar[Callable[[], float]] = ContextVar("_remaining")
 
 
@@ -190,9 +249,12 @@ def read_attempt(
             remaining()
             headers = getattr(stream, "headers", None)
             value = headers.get("Content-Length") if headers is not None else None
+            encoding = (
+                headers.get("Transfer-Encoding") if headers is not None else None
+            )
             expected = None
             if value is not None:
-                if headers.get("Transfer-Encoding") is not None:
+                if encoding is not None:
                     raise InvalidBodyFraming
                 value = value.strip()
                 if not re.fullmatch(r"[0-9]+", value):
@@ -201,6 +263,13 @@ def read_attempt(
                     expected = int(value)
                 except ValueError:
                     raise InvalidBodyFraming from None
+            if encoding is not None and "chunked" in {
+                part.strip().lower() for part in encoding.split(",")
+            }:
+                # Decode framing here so a missing terminator cannot pass as EOF.
+                raw = getattr(stream, "fp", None)
+                read_raw = raw.read if raw is not None else stream.read
+                return _read_chunked(read_raw, remaining, max_bytes)
             # HTTPResponse.read1 handles framing and limits each body read.
             read = getattr(stream, "read1", stream.read)
             body = bytearray()

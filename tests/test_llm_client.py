@@ -844,3 +844,108 @@ def test_chunked_response_framing(make_client, http_socket_pair, conflict):
     else:
         assert isinstance(result, StageSuccess)
     assert result.trace.transport_attempts == 1
+
+
+def _chunked_response_headers() -> bytes:
+    return b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+
+@pytest.mark.parametrize(
+    ("tail", "max_response_bytes"),
+    [
+        ("missing_chunk_crlf", None),
+        ("missing_zero_chunk", None),
+        ("missing_final_crlf", None),
+        ("bad_separator", None),
+        ("bad_size", None),
+        ("over_long", 8),
+    ],
+)
+def test_malformed_chunked_body_fails_permanently(
+    make_client, http_socket_pair, tail, max_response_bytes
+):
+    body = envelope()
+    frame = f"{len(body):x}\r\n".encode() + body + b"\r\n"
+    payloads = {
+        "missing_chunk_crlf": frame[:-1],
+        "missing_zero_chunk": frame,
+        "missing_final_crlf": frame + b"0\r\n",
+        "bad_separator": frame + b"2\rZ{}\r\n0\r\n\r\n",
+        "bad_size": frame + b"zz\r\n",
+        "over_long": frame + b"0\r\n\r\n",
+    }
+    http_socket_pair.sendall(
+        _chunked_response_headers() + payloads[tail]
+    )
+    http_socket_pair.shutdown(socket.SHUT_WR)
+    options = {"retries": 1, "sleep": lambda delay: None}
+    if max_response_bytes is not None:
+        options["max_response_bytes"] = max_response_bytes
+    result = stage(make_client(base_url="http://127.0.0.1", **options))
+
+    assert isinstance(result, StageFailure)
+    assert result.reason == "invalid_provider_response"
+    assert result.trace.transport_attempts == 1
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [b"0\r\nX-Trace: yes\r\nX-Other: 1\r\n\r\n", b"0\r\n\r\nTRAILING"],
+    ids=["trailers", "trailing_bytes"],
+)
+def test_chunked_terminator_allows_trailers_and_ignores_trailing_bytes(
+    make_client, http_socket_pair, tail
+):
+    body = envelope()
+    http_socket_pair.sendall(
+        _chunked_response_headers()
+        + f"{len(body):x}\r\n".encode()
+        + body
+        + b"\r\n"
+        + tail
+    )
+    http_socket_pair.shutdown(socket.SHUT_WR)
+    result = stage(make_client(base_url="http://127.0.0.1", retries=1))
+
+    assert isinstance(result, StageSuccess)
+    assert result.trace.response.text == "{}"
+    assert result.trace.transport_attempts == 1
+
+
+def test_chunked_response_split_at_every_byte_boundary(
+    make_client, http_socket_pair
+):
+    body = envelope()
+    split = len(body) // 2
+    response = (
+        _chunked_response_headers()
+        + f"{split:x}\r\n".encode()
+        + body[:split]
+        + b"\r\n"
+        + f"{len(body) - split:x}\r\n".encode()
+        + body[split:]
+        + b"\r\n0\r\n\r\n"
+    )
+    for byte in response:
+        http_socket_pair.sendall(bytes([byte]))
+    http_socket_pair.shutdown(socket.SHUT_WR)
+    result = stage(make_client(base_url="http://127.0.0.1", retries=1))
+
+    assert isinstance(result, StageSuccess)
+    assert result.trace.response.text == "{}"
+    assert result.trace.transport_attempts == 1
+
+
+def test_connection_loss_before_response_bytes_still_retries(
+    make_client, http_socket_pair
+):
+    http_socket_pair.shutdown(socket.SHUT_WR)
+    result = stage(
+        make_client(
+            base_url="http://127.0.0.1", retries=1, sleep=lambda delay: None
+        )
+    )
+
+    assert isinstance(result, StageFailure)
+    assert result.reason == "transport_error"
+    assert result.trace.transport_attempts == 2
