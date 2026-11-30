@@ -16,6 +16,7 @@ from src.approval import (APPROVALS, MANIFEST, ORIGINAL_INPUTS,
     verify_frozen_identity, verify_input)
 from src.agent import ANALYSIS_PROMPT, VERIFICATION_PROMPT, run_agent
 from src.baseline import BASELINE_PROMPT, run_baseline
+from src.iterative import FINAL_VERIFICATION_PROMPT
 from src.llm import Completion, FakeClient, LLMClient, OpenAIClient
 from src.paper_loader import PaperInput, PaperLoader, bids_by_instance
 from src.retrieval import RetrievalConfig, Retriever
@@ -61,10 +62,11 @@ class RunPaths:
     retry_interrupted: bool = False
 
 METHODS = {"baseline": Method(run_baseline, BASELINE_SOURCES, {"baseline": BASELINE_PROMPT})}
-METHODS["agent"] = Method(run_agent, (*BASELINE_SOURCES, "src/agent.py", "src/self_check.py"),
+METHODS["agent"] = Method(run_agent, (*BASELINE_SOURCES, "src/agent.py", "src/self_check.py", "src/iterative.py"),
     {"analysis": ANALYSIS_PROMPT, "verification": VERIFICATION_PROMPT,
      "self_check_assessment": ASSESSMENT_PROMPT,
-     "self_check_comparison": SELF_CHECK_PROMPT})
+     "self_check_comparison": SELF_CHECK_PROMPT,
+     "final_verification": FINAL_VERIFICATION_PROMPT})
 
 
 def build_client(config: Config, client: LLMClient | None = None) -> LLMClient:
@@ -167,7 +169,9 @@ def run(config: Config, paths: RunPaths, *, client: LLMClient | None = None) -> 
     if config.method == "agent":
         method = replace(method, handler=partial(run_agent,
             retriever=Retriever(config.retrieval), max_queries=config.agent_max_queries,
-            self_check=config.self_check))
+            self_check=config.self_check, iterative_retrieval=config.iterative_retrieval,
+            max_iterations=config.agent_max_iterations,
+            max_content_calls=config.agent_max_content_calls))
 
     inputs = paths.inputs.resolve()
     if paths.resume and not inputs.is_file():
@@ -266,6 +270,9 @@ def resolve_config(args: argparse.Namespace) -> Config:
         "context_budget_tokens",
         "seed",
         "self_check",
+        "iterative_retrieval",
+        "agent_max_iterations",
+        "agent_max_content_calls",
         "manifest",
         "approvals",
     ):
@@ -337,6 +344,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="skip the Self-check stage and publish the Verification prediction",
     )
+    parser.add_argument(
+        "--no-iterative-retrieval",
+        dest="iterative_retrieval",
+        action="store_false",
+        default=None,
+        help="skip refined searches and use the comparison's validated prediction",
+    )
+    parser.add_argument("--agent-max-iterations", type=int, help="limit additional retrieval rounds")
+    parser.add_argument("--agent-max-content-calls", type=int, help="limit content calls per claim")
     parser.add_argument("--split", choices=("synthetic", "development", "control", "all"))
     parser.add_argument("--retrieval", choices=("bm25", "dense", "hybrid"))
     parser.add_argument("--top-k", type=int)
@@ -365,6 +381,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "--context-budget-tokens",
             "--seed",
             "--top-k",
+            "--agent-max-iterations",
+            "--agent-max-content-calls",
         }:
             _print_cli(f"{exc.argument_name}: invalid_argument", sys.stderr)
             return 2

@@ -281,6 +281,8 @@ STAGES = {
     "verification",
     "self_check_assessment",
     "self_check_comparison",
+    "iterative_retrieval",
+    "final_verification",
 }
 AGENT_STAGES = (
     "analysis",
@@ -288,7 +290,10 @@ AGENT_STAGES = (
     "verification",
     "self_check_assessment",
     "self_check_comparison",
+    "iterative_retrieval",
+    "final_verification",
 )
+RETRIEVAL_STAGES = {"retrieval", "iterative_retrieval"}
 REPAIRS = frozenset({"bom", "markdown_fence"})
 REASONS = {
     "client_error",
@@ -312,6 +317,7 @@ REASONS = {
     "context_no_block_fits",
     "no_evidence",
     "invalid_query",
+    "content_call_limit",
 }
 RANKS = ("rank", "bm25_rank", "dense_rank")
 SCORES = ("score", "rrf_score", "bm25_score", "dense_score")
@@ -478,6 +484,7 @@ def validate_outcome(instance, result, trace, bids, validator, location, trace_l
                 "decision",
                 "search_queries",
                 "diagnostics",
+                "searches",
             ),
             stage=lambda value, name=name: value == name,
             call_type=lambda value: value in {"main_call", "secondary_call"},
@@ -492,12 +499,12 @@ def validate_outcome(instance, result, trace, bids, validator, location, trace_l
             budget=_optional(lambda value: isinstance(value, dict)),
             optional_checks=(
                 ("preliminary", lambda value: isinstance(value, dict)),
-                ("final", lambda value: isinstance(value, dict)),
+                ("final", _optional(lambda value: isinstance(value, dict))),
                 (
                     "review_reason",
                     lambda value: isinstance(value, str) and bool(value.strip()),
                 ),
-                ("decision", lambda value: value in {"retain", "revise"}),
+                ("decision", lambda value: value in {"retain", "revise", "search"}),
                 (
                     "search_queries",
                     lambda values: _sequence(
@@ -507,25 +514,56 @@ def validate_outcome(instance, result, trace, bids, validator, location, trace_l
                 ),
                 (
                     "diagnostics",
-                    lambda value: isinstance(value, dict)
-                    and all(
-                        isinstance(key, str)
-                        and _sequence(rows, lambda row: isinstance(row, str))
-                        for key, rows in value.items()
+                    _optional(
+                        lambda value: isinstance(value, dict)
+                        and all(
+                            isinstance(key, str)
+                            and _sequence(rows, lambda row: isinstance(row, str))
+                            for key, rows in value.items()
+                        )
                     ),
                 ),
+                ("searches", lambda value: _sequence(value, lambda entry: isinstance(entry, dict))),
             ),
         ):
             raise error
         context = item["context_bids"]
         if len(context) != len(set(context)) or (not item["content_calls"] and context):
             raise error
-        if not is_failure and name == "retrieval" and item["content_calls"]:
+        if name in RETRIEVAL_STAGES and item["content_calls"]:
             raise error
-        if not is_failure and name != "retrieval" and (
+        if not is_failure and name not in RETRIEVAL_STAGES and (
             item["content_calls"] != 1 or item["response"] is None
         ):
             raise error
+        if name == "iterative_retrieval":
+            queries = stages[4]["trace"].get("search_queries")
+            searches = item.get("searches")
+            if not queries or not searches:
+                raise error
+            requested = [search.get("requested_query") for search in searches]
+            if requested != list(queries[:len(searches)]):
+                raise error
+            if not is_failure and len(searches) != len(queries):
+                raise error
+        if name == "final_verification" and item["content_calls"]:
+            refined = stages[5]["record"]["data"]
+            new_bids = refined.get("new_context_bids")
+            pins = refined.get("pinned_bids")
+            initial = stages[1]["record"]["data"].get("candidates")
+            if not _sequence(initial, lambda row: isinstance(row, dict) and _member(row.get("bid"), bids[instance])):
+                raise error
+            initial_bids = {candidate["bid"] for candidate in initial}
+            expected_new = [
+                candidate_bid for candidate_bid in context if candidate_bid not in initial_bids
+            ]
+            if (
+                not expected_new
+                or new_bids != expected_new
+                or not pins
+                or not _sequence(pins, lambda bid, context=context: _member(bid, context))
+            ):
+                raise error
         calls += item["content_calls"]
     stage = stages[-1]
     if failure != ("reason" in stage):
@@ -534,7 +572,12 @@ def validate_outcome(instance, result, trace, bids, validator, location, trace_l
         if stage["reason"] != result["reason"]:
             raise error
         return calls
-    if expected[-1] not in {"baseline", "verification", "self_check_comparison"}:
+    if expected[-1] == "iterative_retrieval":
+        if stage["record"]["data"].get("new_context_bids") != []:
+            raise error
+        # The same comparison response is still the answering call.
+        stage = stages[-2]
+    elif expected[-1] not in {"baseline", "verification", "self_check_comparison", "final_verification"}:
         raise error
     context = stage["trace"]["context_bids"]
     try:

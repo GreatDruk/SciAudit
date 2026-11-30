@@ -70,15 +70,14 @@ SELF_CHECK_PROMPT = (
 
 Compare the preliminary prediction from Verification with the independent assessment. Both are
 advisory; the supplied blocks are the only evidence. Retain the preliminary answer when it is
-correct, or revise its verdict, evidence, confidence, issue tags or rationale. Treat a numeric token
-mismatch as a diagnostic, not as proof of an error. Request an additional search only for a material
-gap that more retrieval could resolve.
-Return a JSON object with exactly these keys:
-- prediction: an object with exactly verdict, predicted_eids, confidence, issue_tags and
-  rationale_short, following the field rules above;
-- review_reason: a nonempty string naming what you checked and why you retained or changed the answer;
-- search_queries: optional array of compact, nonempty, unique strings for a later retrieval pass.
-Do not add other keys and do not wrap the object in markdown."""
+correct, or revise any of its fields. Treat a numeric token mismatch as a diagnostic, not as proof
+of an error. Request an additional search only for a material gap that more retrieval could resolve.
+Return only a JSON object with the following fields:
+- prediction: exactly verdict, predicted_eids, confidence, issue_tags and rationale_short,
+  following the rules above. Give the best answer the current blocks support as a fallback.
+  Omit it only if requesting a search and unable to answer;
+- review_reason: a nonempty string naming what you checked and explaining the decision or gap;
+- search_queries: optional array of compact, nonempty, unique refined queries about the evidence gap."""
 )
 
 
@@ -98,6 +97,15 @@ class SelfCheckTrace(PreliminaryTrace):
     decision: str | None = None
     search_queries: list[str] | None = None
     diagnostics: JsonObject | None = None
+
+
+@dataclass(frozen=True)
+class SearchRequest:
+    """Validated queries and the comparison's independently validated fallback."""
+
+    comparison: StageSuccess
+    queries: list[str]
+    fallback_problem: str | None
 
 
 def keep_preliminary(stage: StageFailure, preliminary: JsonObject) -> StageFailure:
@@ -124,10 +132,10 @@ def _comparison_validator(limit: int) -> Draft202012Validator:
     return Draft202012Validator(
         {
             "type": "object",
-            "required": ["prediction", "review_reason"],
+            "required": ["review_reason"],
             "additionalProperties": False,
             "properties": {
-                "prediction": {"type": "object"},
+                "prediction": {},
                 "review_reason": {"type": "string", "minLength": 1},
                 "search_queries": {
                     "type": "array",
@@ -234,7 +242,7 @@ def comparison_stage(
     completion: Completion,
     schemas: Schemas,
     max_queries: int,
-) -> StageOutcome:
+) -> StageOutcome | SearchRequest:
     """Compare the preliminary answer with the blind assessment and decide."""
     payload: JsonObject = {
         "claim": example.claim.text,
@@ -273,37 +281,38 @@ def comparison_stage(
         )
     except DataValidationError:
         return keep_preliminary(StageFailure("schema_error", stage.trace), preliminary)
-    final = data["prediction"]
     reason = data["review_reason"].strip()
     if not reason:
         return keep_preliminary(StageFailure("schema_error", stage.trace), preliminary)
-    problem = _prediction_problem(
-        schemas,
-        example.claim.instance_id,
-        final,
-        stage.trace.context_bids,
-        stage.record.location,
+
+    queries = normalize_queries(data.get("search_queries", []), max_queries)
+    if queries is None:
+        return keep_preliminary(StageFailure("schema_error", stage.trace), preliminary)
+    final = data.get("prediction")
+    problem = (
+        _prediction_problem(
+            schemas, example.claim.instance_id, final, stage.trace.context_bids,
+            stage.record.location,
+        )
+        if isinstance(final, dict)
+        else "schema_error"
     )
     if problem is not None:
-        return keep_preliminary(StageFailure(problem, stage.trace), preliminary)
-
-    queries = None
-    if data.get("search_queries"):
-        queries = normalize_queries(data["search_queries"], max_queries)
-        if queries is None:
-            return keep_preliminary(
-                StageFailure("schema_error", stage.trace), preliminary
-            )
+        if not queries:
+            return keep_preliminary(StageFailure(problem, stage.trace), preliminary)
+        final = None
 
     trace = SelfCheckTrace(
         **vars(stage.trace),
         preliminary=preliminary,
         final=final,
         review_reason=reason,
-        decision="retain" if final == preliminary else "revise",
-        search_queries=queries or [],
-        diagnostics=_diagnostics(
-            example.claim.text, preliminary, final, selected
+        decision="search" if final is None else ("retain" if final == preliminary else "revise"),
+        search_queries=queries,
+        diagnostics=(
+            _diagnostics(example.claim.text, preliminary, final, selected)
+            if final is not None else None
         ),
     )
-    return StageSuccess(Record(stage.record.location, final), trace)
+    compared = StageSuccess(Record(stage.record.location, final or {}), trace)
+    return SearchRequest(compared, queries, problem) if queries else compared

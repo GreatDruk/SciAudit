@@ -525,12 +525,13 @@ def test_agent_cli_validates_scores_and_traces_two_calls(tmp_path) -> None:
     assert trace["stages"][2]["trace"]["context_bids"]
 
 
-def test_method_declaration_fingerprints_both_agent_prompts() -> None:
+def test_method_declaration_fingerprints_agent_prompts() -> None:
     assert set(METHODS["agent"].prompts) == {
         "analysis",
         "verification",
         "self_check_assessment",
         "self_check_comparison",
+        "final_verification",
     }
     identity = runner.build_identity(
         Config(method="agent"), b"", method=METHODS["agent"]
@@ -540,6 +541,7 @@ def test_method_declaration_fingerprints_both_agent_prompts() -> None:
         "verification",
         "self_check_assessment",
         "self_check_comparison",
+        "final_verification",
     }
     assert runner.Config(method="agent").agent_max_queries == 4
     assert runner.Config(method="agent").self_check is True

@@ -1,12 +1,13 @@
 """Agent stages: Claim Analysis, shared Retrieval and Verification."""
 
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from functools import cache
 
 from jsonschema import Draft202012Validator
 
 from .baseline import PREDICTION_RULES, prediction_outcome
 from .context import block_payload
+from .iterative import FINAL_VERIFICATION_PROMPT, refine, retrieval_log
 from .llm import (
     Completion,
     FailureOutcome,
@@ -20,6 +21,7 @@ from .llm import (
 from .paper_loader import Block, PaperInput
 from .retrieval import RetrievalConfig, Retriever
 from .self_check import (
+    SearchRequest,
     assessment_stage,
     comparison_stage,
     keep_preliminary,
@@ -109,24 +111,6 @@ def _analysis_stage(
     return stage
 
 
-def _config_log(config: RetrievalConfig) -> JsonObject:
-    settings = asdict(config)
-    settings["cache_dir"] = None
-    return settings
-
-
-def _candidate_log(candidate, rank: int) -> JsonObject:
-    return {
-        "bid": candidate.block.bid,
-        "rank": rank,
-        "score": candidate.score,
-        "rrf_score": candidate.rrf_score,
-        "matches": [asdict(match) for match in candidate.matches],
-        "scientific": asdict(candidate.scientific) if candidate.scientific else None,
-        "expansion": asdict(candidate.expansion) if candidate.expansion else None,
-    }
-
-
 def _retrieval_stage(
     example: PaperInput, analysis: JsonObject, retriever: Retriever
 ) -> tuple[StageOutcome, tuple[Block, ...]]:
@@ -143,26 +127,11 @@ def _retrieval_stage(
         return StageFailure("invalid_query", trace), ()
     if not result.candidates:
         return StageFailure("no_evidence", trace), ()
-    candidates = [
-        _candidate_log(candidate, rank)
-        for rank, candidate in enumerate(result.candidates, 1)
-    ]
-    timings = asdict(result.timings)
-    record = Record(
-        "retrieval",
-        {
-            "queries": [asdict(query) for query in result.queries],
-            "config": _config_log(retriever.config),
-            "mode": result.mode,
-            "indexed_blocks": result.indexed_blocks,
-            "passage_chunks": result.passage_chunks,
-            "cache_hit": result.cache_hit,
-            "candidates": candidates,
-            "timings": timings,
-        },
+    data = retrieval_log(result, retriever.config)
+    trace = RetrievalTrace(
+        "retrieval", candidates=data["candidates"], timings=data["timings"]
     )
-    trace = RetrievalTrace("retrieval", candidates=candidates, timings=timings)
-    return StageSuccess(record, trace), tuple(
+    return StageSuccess(Record("retrieval", data), trace), tuple(
         candidate.block for candidate in result.candidates
     )
 
@@ -215,6 +184,13 @@ def _default_retriever() -> Retriever:
     )
 
 
+def _call_limit(stage: str, *, secondary: bool = False) -> StageFailure:
+    return StageFailure(
+        "content_call_limit",
+        StageTrace(stage, call_type="secondary_call" if secondary else "main_call"),
+    )
+
+
 def run_agent(
     example: PaperInput,
     completion: Completion,
@@ -223,25 +199,39 @@ def run_agent(
     retriever: Retriever | None = None,
     max_queries: int = 4,
     self_check: bool = True,
+    iterative_retrieval: bool = True,
+    max_iterations: int = 1,
+    max_content_calls: int = 5,
 ) -> RunOutcome:
-    """Run Claim Analysis, Retrieval, Verification and the optional Self-check."""
+    """Verify, independently review, and optionally search again before a final verdict."""
     if type(max_queries) is not int or max_queries < 1:
         raise ValueError("max_queries must be a positive integer")
     if type(self_check) is not bool:
         raise ValueError("self_check must be a boolean")
+    if type(iterative_retrieval) is not bool:
+        raise ValueError("iterative_retrieval must be a boolean")
+    for name, value in (("max_iterations", max_iterations), ("max_content_calls", max_content_calls)):
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{name} must be a nonnegative integer")
     instance_id = example.claim.instance_id
-    analysis = _analysis_stage(example, completion, max_queries)
+    retriever = _default_retriever() if retriever is None else retriever
+    # Each successful content stage dispatches exactly once. Retrieval never dispatches.
+    analysis = (
+        _analysis_stage(example, completion, max_queries)
+        if max_content_calls > 0 else _call_limit("analysis", secondary=True)
+    )
     if isinstance(analysis, StageFailure):
         return FailureOutcome(instance_id, analysis, (analysis,))
     retrieval, blocks = _retrieval_stage(
         example,
         analysis.record.data,
-        _default_retriever() if retriever is None else retriever,
+        retriever,
     )
     if isinstance(retrieval, StageFailure):
         return FailureOutcome(instance_id, retrieval, (analysis, retrieval))
-    verification = _verification_stage(
-        example, analysis.record.data, blocks, completion
+    verification = (
+        _verification_stage(example, analysis.record.data, blocks, completion)
+        if max_content_calls > 1 else _call_limit("verification")
     )
     if isinstance(verification, StageFailure):
         return _finish(instance_id, verification, (analysis, retrieval), schemas)
@@ -251,21 +241,51 @@ def run_agent(
         return outcome
     prior = (analysis, retrieval, verification)
     preliminary = verification.record.data
-    assessment = assessment_stage(example, blocks, completion, schemas)
+    assessment = (
+        assessment_stage(example, blocks, completion, schemas)
+        if max_content_calls > 2 else _call_limit("self_check_assessment", secondary=True)
+    )
     if isinstance(assessment, StageFailure):
         failure = keep_preliminary(assessment, preliminary)
         return FailureOutcome(instance_id, failure, (*prior, failure))
-    comparison = comparison_stage(
-        example,
-        preliminary,
-        assessment.record.data,
-        blocks,
-        completion,
-        schemas,
-        max_queries,
-    )
-    if isinstance(comparison, StageFailure):
-        return FailureOutcome(
-            instance_id, comparison, (*prior, assessment, comparison)
+    comparison = (
+        comparison_stage(
+            example, preliminary, assessment.record.data, blocks, completion,
+            schemas, max_queries,
         )
-    return _finish(instance_id, comparison, (*prior, assessment), schemas)
+        if max_content_calls > 3
+        else keep_preliminary(_call_limit("self_check_comparison", secondary=True), preliminary)
+    )
+    prior = (*prior, assessment)
+    if not isinstance(comparison, SearchRequest):
+        return _finish(instance_id, comparison, prior, schemas)
+
+    compared = comparison.comparison
+    if not iterative_retrieval or max_iterations == 0 or max_content_calls <= 4:
+        terminal = compared
+        if comparison.fallback_problem is not None:
+            terminal = StageFailure(comparison.fallback_problem, compared.trace)
+        return _finish(instance_id, terminal, prior, schemas)
+
+    prior = (*prior, compared)
+    payload = {"claim": example.claim.text, "analysis": analysis.record.data}
+    refined, selected = refine(
+        example, retriever, retrieval.record.data, verification.trace.context_bids,
+        comparison, assessment.record.data, completion, payload,
+    )
+    if isinstance(refined, StageFailure):
+        return FailureOutcome(instance_id, refined, (*prior, refined))
+    if isinstance(selected, StageFailure):
+        return FailureOutcome(instance_id, selected, (*prior, refined, selected))
+    if not refined.record.data["new_context_bids"]:
+        if comparison.fallback_problem is not None:
+            failure = StageFailure(comparison.fallback_problem, refined.trace)
+            return FailureOutcome(instance_id, failure, (*prior, failure))
+        outcome = _finish(instance_id, compared, prior[:-1], schemas)
+        return replace(outcome, stages=(*outcome.stages, refined))
+    final = completion.request(
+        FINAL_VERIFICATION_PROMPT,
+        {**payload, "blocks": block_payload(selected)},
+        stage="final_verification",
+    )
+    return _finish(instance_id, final, (*prior, refined), schemas)

@@ -293,8 +293,10 @@ def test_comparison_carries_a_validated_final_answer_with_refined_queries(
     assert trace.search_queries == queries
     assert trace.final == parsed(revised)
     assert result.prediction.data == {**parsed(revised), "instance_id": INSTANCE}
-    # Refined queries are traceable only: no follow-up retrieval runs in this ticket.
-    assert [stage.trace.stage for stage in result.stages][-1] == "self_check_comparison"
+    # This fixture has no additional candidates, so the comparison still answers.
+    assert result.stages[-1].trace.stage == "iterative_retrieval"
+    assert result.stages[-1].record.data["new_context_bids"] == []
+    assert len(client.calls) == 4
 
 
 @pytest.mark.parametrize(

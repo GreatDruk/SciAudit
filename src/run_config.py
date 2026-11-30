@@ -36,6 +36,9 @@ class Config:
     agent_max_queries: int = 4
     # Run the Self-check stage after Verification.
     self_check: bool = True
+    iterative_retrieval: bool = True
+    agent_max_iterations: int = 1
+    agent_max_content_calls: int = 5
     # Assumed cost of the provider-added chat template.
     framing_allowance_tokens: int = DEFAULT_FRAMING_ALLOWANCE_TOKENS
     tokenizer_path: Path | None = None
@@ -64,6 +67,12 @@ class Config:
             raise ValueError("agent_max_queries must be a positive integer")
         if type(self.self_check) is not bool:
             raise ValueError("self_check must be a boolean")
+        if type(self.iterative_retrieval) is not bool:
+            raise ValueError("iterative_retrieval must be a boolean")
+        for name in ("agent_max_iterations", "agent_max_content_calls"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
         if type(self.framing_allowance_tokens) is not int or self.framing_allowance_tokens < 0:
             raise ValueError("framing_allowance_tokens must be a nonnegative integer")
         if self.frozen_identity is not None and not isinstance(self.frozen_identity, Mapping):
