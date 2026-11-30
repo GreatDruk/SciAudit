@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
 
+from . import routing
 from .validation import (
     DataValidationError,
+    Record,
     Schemas,
+    parse_json_object,
     validate_instance_ids,
     validate_paper_ids,
+    validate_schema,
 )
 
 
@@ -74,6 +79,7 @@ class PaperLoader:
             schemas if schemas is not None else Schemas(self.root / "schemas")
         )
         self._papers: dict[Path, Paper] = {}
+        self._paper_digests: dict[Path, str] = {}
 
     def _resolve_article_path(self, article_path: str | Path) -> Path:
         path = Path(article_path)
@@ -136,8 +142,101 @@ class PaperLoader:
             )
         return paper
 
-    def load_inputs(self, path: Path) -> tuple[PaperInput, ...]:
-        """Load a JSONL dataset and resolve every article before returning it."""
+    def _load_routed_paper(self, claim: Claim, expected_sha256: str | None) -> Paper:
+        path = self._resolve_article_path(claim.article_path)
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            raise DataValidationError(f"{path}: cannot read file: {exc.strerror}") from exc
+        digest = sha256(raw).hexdigest()
+        if expected_sha256 is not None and digest != expected_sha256:
+            raise DataValidationError(f"{path}: paper does not match its approval")
+        if self._paper_digests.get(path) != digest:
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                raise DataValidationError(f"{path}: paper is not valid UTF-8") from None
+            record = parse_json_object(text, location=str(path))
+            validate_schema(self.schemas.validator("paper"), record.data, record.location)
+            validate_paper_ids(record)
+            data = record.data
+            source = None
+            if "source" in data:
+                metadata = dict(data["source"])
+                if "authors" in metadata:
+                    metadata["authors"] = tuple(metadata["authors"])
+                source = PaperSource(**metadata)
+            self._papers[path] = Paper(
+                data["paper_id"],
+                data["title"],
+                tuple(Block(**block) for block in data["blocks"]),
+                source,
+            )
+            self._paper_digests[path] = digest
+        paper = self._papers[path]
+        if claim.paper_id != paper.paper_id:
+            raise DataValidationError(
+                f"paper_id {claim.paper_id!r} does not match {paper.paper_id!r} "
+                f"in article_path {claim.article_path!r}"
+            )
+        return paper
+
+    def load_inputs(
+        self,
+        path: Path,
+        *,
+        split: str | None = None,
+        roles: Mapping[str, str] | None = None,
+        snapshot: bytes | None = None,
+        verify: Callable[[Record, Claim], str | None] | None = None,
+    ) -> tuple[PaperInput, ...]:
+        """Load a JSONL dataset and resolve every article before returning it.
+
+        With ``split`` unset the historical eager loader runs unchanged. With a
+        split, rows are routed by ``paper_id`` first, so excluded rows are never
+        validated, path-resolved or opened. ``verify`` performs the trusted
+        Variant check and returns an approved Paper digest when one applies.
+        """
+        if split is None:
+            return self._load_eager(path)
+        raw = path.read_bytes() if snapshot is None else snapshot
+        roles = routing.load_paper_roles(self.root) if roles is None else roles
+        records = routing.route_records(raw, path, roles=roles, split=split)
+        if not records:
+            raise routing.RoutingError(path, "empty_selection")
+        validator = self.schemas.validator("input")
+        examples = []
+        for record in records:
+            try:
+                validate_schema(validator, record.data, record.location)
+            except DataValidationError:
+                raise routing.RoutingError(record.location, "invalid_input_schema") from None
+            data = record.data
+            if not data["instance_id"].strip():
+                raise routing.RoutingError(record.location, "blank_instance_id")
+            claim = Claim(data["instance_id"], data["paper_id"], data["article_path"], **data["claim"])
+            expected = None if verify is None else verify(record, claim)
+            if expected is None:
+                routing.verify_article_path(claim.paper_id, claim.article_path, record.location)
+            examples.append((record, claim, expected))
+        try:
+            validate_instance_ids(record for record, _, _ in examples)
+        except DataValidationError as exc:
+            raise routing.RoutingError(exc.args[0].split(": duplicate")[0], "duplicate_instance_id") from None
+        loaded = []
+        for record, claim, expected in examples:
+            try:
+                paper = (
+                    self.load_paper_for(claim)
+                    if expected is None
+                    else self._load_routed_paper(claim, expected)
+                )
+            except DataValidationError as exc:
+                raise DataValidationError(f"{record.location}: {exc}") from exc
+            loaded.append(PaperInput(claim, paper))
+        return tuple(loaded)
+
+    def _load_eager(self, path: Path) -> tuple[PaperInput, ...]:
         records = self.schemas.read("input", path)
         validate_instance_ids(records)
         examples = []

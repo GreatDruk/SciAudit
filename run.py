@@ -11,25 +11,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TextIO
 
+from src.approval import (APPROVALS, MANIFEST, ORIGINAL_INPUTS,
+    ApprovalError, original_identities, read_approvals, read_manifest,
+    verify_frozen_identity, verify_input)
 from src.baseline import BASELINE_PROMPT, run_baseline
-from src.llm import Completion, FakeClient, LLMClient
-from src.paper_loader import Claim, PaperInput, PaperLoader, bids_by_instance
+from src.llm import Completion, FakeClient, LLMClient, OpenAIClient
+from src.paper_loader import PaperInput, PaperLoader, bids_by_instance
 from src.retrieval import RetrievalConfig
-from src.run_config import (
-    Config,
-    Method,
-    build_identity,  # noqa: F401 (used by existing callers)
-    build_provenance,
-)
-from src.run_files import ROOT, RunError, check_run_path, parse_lines
+from src.routing import (RoutingError, detect_synthetic, load_paper_roles,
+    synthetic_roles)
+from src.run_config import Config, Method, build_identity, build_provenance
+from src.run_files import ROOT, RunError, check_run_path
 from src.run_store import check_run_paths, open_run
-from src.validation import (
-    DataValidationError,
-    Schemas,
-    parse_json_object,
-    validate_instance_ids,
-    validate_schema,
-)
+from src.validation import DataValidationError, Schemas, parse_json_object
 
 EXAMPLE_INPUT = ROOT / "data/examples/inputs.jsonl"
 EXAMPLE_PAPER = "data/examples/SYNTH_P01.json"
@@ -50,35 +44,37 @@ class RunPaths:
     sanitized_export: Path | None = None
     retry_interrupted: bool = False
 
+def run_synthetic_agent(example, completion, schemas):
+    return run_baseline(example, completion, schemas)
 
-METHODS = {
-    "baseline": Method(
-        run_baseline,
-        (
-            "src/baseline.py",
-            "src/retrieval.py",
-            "src/retrieval_lexical.py",
-            "src/retrieval_dense.py",
-            "src/retrieval_structure.py",
-            "src/prep/lexical.py",
-        ),
-        {"baseline": BASELINE_PROMPT},
-    ),
-}
 
+BASELINE_SOURCES = ("src/baseline.py", "src/retrieval.py", "src/retrieval_lexical.py", "src/retrieval_dense.py", "src/retrieval_structure.py", "src/prep/lexical.py")
+METHODS = {"baseline": Method(run_baseline, BASELINE_SOURCES, {"baseline": BASELINE_PROMPT})}
+METHODS["agent"] = Method(run_synthetic_agent, (*BASELINE_SOURCES, "src/agent.py"), {"baseline": BASELINE_PROMPT})
 
 def build_client(config: Config, client: LLMClient | None = None) -> LLMClient:
-    if config.backend != "fake":
+    if client is not None:
+        if config.backend != "fake":
+            raise RunError("backend", "unsupported_backend")
+        return client
+    if config.backend == "fake":
+        return FakeClient((EXAMPLE_ANSWER,))
+    if config.base_url is None:
         raise RunError("backend", "unsupported_backend")
-    return FakeClient((EXAMPLE_ANSWER,)) if client is None else client
-
-
-class SyntheticPaperLoader(PaperLoader):
-    def _resolve_article_path(self, article_path: str | Path) -> Path:
-        resolved = super()._resolve_article_path(article_path)
-        if resolved != ROOT / EXAMPLE_PAPER:
-            raise DataValidationError("unexpected synthetic paper path")
-        return resolved
+    if not config.provider_approved:
+        raise RunError("provider", "provider_not_approved")
+    if not config.model_approved or not config.model or config.model == "fake":
+        raise RunError("model", "model_not_approved")
+    try:
+        return OpenAIClient(
+            backend=config.backend, model=config.model, base_url=config.base_url,
+            api_key_env=config.api_key_env, timeout_s=config.timeout_s,
+            retries=config.retries, supports_seed=config.supports_seed,
+            supports_json_mode=config.supports_json_mode,
+            allow_json_fallback=config.allow_json_fallback,
+        )
+    except (TypeError, ValueError):
+        raise RunError("config", "invalid_provider_config") from None
 
 
 def _record_error(error: DataValidationError, path: Path, code: str) -> RunError:
@@ -86,38 +82,42 @@ def _record_error(error: DataValidationError, path: Path, code: str) -> RunError
     return RunError(f"{path}:{match[1]}" if match else path, code)
 
 
-def _load_synthetic(inputs: Path, snapshot: bytes, schemas: Schemas) -> tuple[PaperInput, ...]:
-    records = parse_lines(snapshot, inputs, "invalid_input_json")
-    if not records:
-        raise RunError(inputs, "empty_input")
-    validator = schemas.validator("input")
-    for record in records:
-        data = record.data
-        try:
-            validate_schema(validator, data, record.location)
-        except DataValidationError:
-            raise RunError(record.location, "invalid_input_schema") from None
-        if not data["instance_id"].strip():
-            raise RunError(record.location, "blank_instance_id")
-        if data["paper_id"] != "SYNTH_P01" or data["article_path"] != EXAMPLE_PAPER:
-            raise RunError(record.location, "unsupported_synthetic_paper")
+def _load_synthetic(inputs: Path, snapshot: bytes, schemas: Schemas):
     try:
-        validate_instance_ids(records)
+        return PaperLoader(ROOT, schemas).load_inputs(
+            inputs,
+            split="development",
+            roles=synthetic_roles(snapshot, inputs),
+            snapshot=snapshot,
+            verify=lambda record, claim: None,
+        )
+    except (RoutingError, ApprovalError) as exc:
+        raise RunError(exc.location, exc.code) from None
     except DataValidationError as exc:
-        raise _record_error(exc, inputs, "duplicate_instance_id") from None
+        raise _record_error(exc, inputs, "paper_load_error") from None
+def _approval_verifier(config: Config):
+    originals = original_identities(ORIGINAL_INPUTS)
+    manifest = read_manifest(config.manifest or MANIFEST)
+    approvals = read_approvals(config.approvals or APPROVALS)
 
-    loader = SyntheticPaperLoader(ROOT, schemas)
-    examples = []
-    for record in records:
-        data = record.data
-        claim = Claim(data["instance_id"], data["paper_id"], data["article_path"], **data["claim"])
-        if not examples:
-            try:
-                paper = loader.load_paper_for(claim)
-            except DataValidationError:
-                raise RunError(record.location, "paper_load_error") from None
-        examples.append(PaperInput(claim, paper))
-    return tuple(examples)
+    def verify(record, claim):
+        return verify_input(
+            record, originals=originals, manifest=manifest, approvals=approvals
+        )
+
+    return verify
+def _load_routed(
+    config: Config, inputs: Path, snapshot: bytes, schemas: Schemas, split: str
+):
+    try:
+        return PaperLoader(ROOT, schemas).load_inputs(
+            inputs, split=split, roles=load_paper_roles(ROOT), snapshot=snapshot,
+            verify=_approval_verifier(config),
+        )
+    except (RoutingError, ApprovalError) as exc:
+        raise RunError(exc.location, exc.code) from None
+    except DataValidationError as exc:
+        raise _record_error(exc, inputs, "paper_load_error") from None
 
 
 def run(config: Config, paths: RunPaths, *, client: LLMClient | None = None) -> int:
@@ -128,7 +128,7 @@ def run(config: Config, paths: RunPaths, *, client: LLMClient | None = None) -> 
     if method is None:
         raise RunError("method", "unsupported_method")
     client = build_client(config, client)
-    if config.split != "synthetic":
+    if config.split not in {"auto", "synthetic", "development", "control", "all"}:
         raise RunError("split", "unsupported_split")
 
     backend = getattr(client, "backend", None)
@@ -148,14 +148,33 @@ def run(config: Config, paths: RunPaths, *, client: LLMClient | None = None) -> 
     )
 
     inputs = paths.inputs.resolve()
-    if inputs != EXAMPLE_INPUT:
+    if paths.resume and not inputs.is_file():
+        raise RunError("resume", "unsupported_resume")
+    if config.split in {"control", "all"}:
+        try:
+            verify_frozen_identity(config, method, config.frozen_identity)
+        except ApprovalError as exc:
+            raise RunError(exc.location, exc.code) from None
+    if config.split == "synthetic" and inputs != EXAMPLE_INPUT:
         if paths.resume:
             raise RunError("resume", "unsupported_resume")
         raise RunError(inputs, "synthetic_input_required")
 
     snapshot = inputs.read_bytes()
+    split = config.split
+    if split == "auto":
+        trusted = original_identities(ORIGINAL_INPUTS)
+        synthetic = inputs == EXAMPLE_INPUT or detect_synthetic(
+            snapshot, inputs, load_paper_roles(ROOT), trusted
+        )
+        split = "synthetic" if synthetic else "development"
+        config = replace(config, split=split)
     schemas = Schemas(ROOT / "schemas")
-    examples = _load_synthetic(inputs, snapshot, schemas)
+    examples = (
+        _load_synthetic(inputs, snapshot, schemas)
+        if split == "synthetic"
+        else _load_routed(config, inputs, snapshot, schemas, split)
+    )
     provenance = build_provenance(config, inputs, snapshot, method, examples)
     with open_run(paths, provenance, bids_by_instance(examples), schemas, root=ROOT) as store:
         for example in examples:
@@ -224,10 +243,21 @@ def resolve_config(args: argparse.Namespace) -> Config:
         "max_tokens",
         "context_budget_tokens",
         "seed",
+        "manifest",
+        "approvals",
     ):
         value = getattr(args, field)
         if value is not None:
             data[field] = value
+    if getattr(args, "frozen_identity_data", None) is not None:
+        data["frozen_identity"] = args.frozen_identity_data
+    data.setdefault("split", "auto")
+    for field in ("manifest", "approvals"):
+        value = data.get(field)
+        if value is not None:
+            if not isinstance(value, (str, Path)) or not str(value):
+                raise ValueError(f"{field} must be a nonempty path")
+            data[field] = Path(value)
     if isinstance(data.get("temperature"), Decimal):
         data["temperature"] = float(data["temperature"])
     if data.get("tokenizer_path") is not None:
@@ -243,6 +273,17 @@ def resolve_config(args: argparse.Namespace) -> Config:
         "context_budget_tokens": lambda value: type(value) is int and value > 0,
         "seed": lambda value: value is None or type(value) is int,
         "temperature": lambda value: type(value) in (int, float) and 0 <= value <= 2,
+        "base_url": lambda value: value is None
+        or (isinstance(value, str) and bool(value.strip())),
+        "api_key_env": lambda value: isinstance(value, str)
+        and bool(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", value)),
+        "timeout_s": lambda value: type(value) in (int, float) and 0 < value < float("inf"),
+        "retries": lambda value: type(value) is int and 0 <= value <= 5,
+        "supports_seed": lambda value: type(value) is bool,
+        "supports_json_mode": lambda value: type(value) is bool,
+        "allow_json_fallback": lambda value: type(value) is bool,
+        "provider_approved": lambda value: type(value) is bool,
+        "model_approved": lambda value: type(value) is bool,
     }
     for field, check in checks.items():
         if not check(getattr(config, field)):
@@ -270,6 +311,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--retry-interrupted", action="store_true")
     parser.add_argument("--sanitized-export", type=Path)
+    parser.add_argument("--frozen-identity", type=Path)
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--approvals", type=Path)
     parser.add_argument(
         "--log-dir",
         type=Path,
@@ -294,6 +338,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         parser.error(str(exc))
     try:
+        if args.method == "agent" and args.config is None:
+            raise RunError("method", "unsupported_method")
+        if args.split == "control" and args.config is None and args.frozen_identity is None:
+            raise RunError("split", "unsupported_split")
+        if args.frozen_identity is not None:
+            try:
+                args.frozen_identity_data = parse_json_object(
+                    args.frozen_identity.read_text(encoding="utf-8"),
+                    location=str(args.frozen_identity),
+                ).data
+            except (DataValidationError, UnicodeDecodeError):
+                raise RunError(args.frozen_identity, "invalid_frozen_identity") from None
+            except OSError:
+                raise RunError(args.frozen_identity, "frozen_identity_read_error") from None
         if not args.output.name:
             raise RunError(args.output, "invalid_output_path")
         if args.resume and args.log_dir is None:

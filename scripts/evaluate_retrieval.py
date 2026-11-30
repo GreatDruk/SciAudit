@@ -19,15 +19,18 @@ if __package__ in {None, ""}:
 
 from src.evaluation import score_rankings, validate_final_gold  # noqa: E402
 from src.paper_loader import PaperInput, PaperLoader, bids_by_instance  # noqa: E402
+from src.run_files import parse_lines  # noqa: E402
 from src.retrieval import RetrievalConfig, Retriever  # noqa: E402
 from src.retrieval_dense import E5_MODEL, E5_REVISION  # noqa: E402
 from src.validation import (  # noqa: E402
     DataValidationError,
     JsonObject,
     Record,
+    Schemas,
     read_records,
     validate_instance_ids,
     validate_references,
+    validate_schema,
 )
 
 CUTOFFS = (1, 3, 5, 10, 20)
@@ -128,6 +131,13 @@ def data_provenance(
     }
 
 
+def papers_lock_digest(root: Path) -> str:
+    path = root / "data/papers/papers.lock"
+    if not path.is_file():
+        raise DataValidationError(f"{path}: missing frozen corpus manifest")
+    return sha256(path.read_bytes()).hexdigest()
+
+
 def validate_development_report(
     path: Path, configuration: JsonObject, version: JsonObject, data: JsonObject
 ) -> None:
@@ -191,6 +201,33 @@ def select_cohort(
     validate_final_gold(selected_gold)
     validate_references("annotation", selected_gold, bids)
     return selected, evidence
+
+
+def select_development_cohort(
+    examples: list[PaperInput],
+    gold: tuple[Record, ...],
+    schemas: Schemas,
+) -> tuple[list[PaperInput], dict[str, list[str]]]:
+    """Validate selected Gold only, after inputs supplied the selected IDs."""
+    selected_ids = {example.claim.instance_id for example in examples}
+    validator = schemas.validator("annotation")
+    selected = []
+    for record in gold:
+        if record.data.get("instance_id") not in selected_ids:
+            continue
+        try:
+            validate_schema(validator, record.data, record.location)
+        except DataValidationError as exc:
+            raise DataValidationError(f"{record.location}: invalid_gold_schema") from None
+        selected.append(record)
+    records = tuple(selected)
+    validate_instance_ids(records)
+    evidence = {record.data["instance_id"]: record.data["supporting_eids"] for record in records}
+    if missing := sorted(selected_ids - evidence.keys()):
+        raise DataValidationError(f"missing final gold for development: {', '.join(missing)}")
+    validate_final_gold(records)
+    validate_references("annotation", records, bids_by_instance(examples))
+    return examples, evidence
 
 
 def warm_timing(searches: Mapping[str, JsonObject]) -> JsonObject:
@@ -298,15 +335,24 @@ def main() -> int:
     try:
         configs = configurations(args.device, args.cache_dir)
         configuration = configuration_snapshot(configs)
-        examples = loader.load_inputs(args.inputs)
-        gold = loader.schemas.read("annotation", args.gold)
-        selected, evidence = select_cohort(examples, gold, args.split)
         version = code_version(ROOT)
-        data = data_provenance(ROOT, args.inputs, args.gold, selected)
-        if args.development_report is not None:
+        if args.split == "control":
             validate_development_report(
-                args.development_report, configuration, version, data
+                args.development_report,
+                configuration,
+                version,
+                {"papers_lock_sha256": papers_lock_digest(ROOT)},
             )
+            examples = list(loader.load_inputs(args.inputs))
+            gold = loader.schemas.read("annotation", args.gold)
+            selected, evidence = select_cohort(examples, gold, args.split)
+        else:
+            examples = list(loader.load_inputs(args.inputs, split="development"))
+            gold = parse_lines(args.gold.read_bytes(), args.gold, "invalid_gold_json")
+            selected, evidence = select_development_cohort(
+                examples, gold, loader.schemas
+            )
+        data = data_provenance(ROOT, args.inputs, args.gold, selected)
         report = {
             "split": args.split,
             "configuration": configuration,

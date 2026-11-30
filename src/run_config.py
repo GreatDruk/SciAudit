@@ -8,6 +8,7 @@ from dataclasses import field as dataclass_field
 from hashlib import sha256
 from pathlib import Path
 
+from .approval import APPROVALS, MANIFEST, ORIGINAL_INPUTS
 from .context import (
     DEFAULT_FRAMING_ALLOWANCE_TOKENS,
     LocalTokenizerCounter,
@@ -18,6 +19,7 @@ from .llm import Completion, RunOutcome
 from .paper_loader import PaperInput
 from .retrieval import RetrievalConfig
 from .retrieval_dense import E5_REVISION
+from .routing import PAPER_SOURCES
 from .run_files import ROOT, fingerprint
 from .validation import Schemas
 
@@ -37,6 +39,18 @@ class Config:
     seed: int | None = None
     response_format_json: bool = True
     split: str = "synthetic"
+    base_url: str | None = None
+    api_key_env: str = "SCIAUDIT_API_KEY"
+    timeout_s: float = 60.0
+    retries: int = 2
+    supports_seed: bool = False
+    supports_json_mode: bool = True
+    allow_json_fallback: bool = False
+    provider_approved: bool = False
+    model_approved: bool = False
+    frozen_identity: Mapping[str, object] | None = None
+    manifest: Path | None = None
+    approvals: Path | None = None
     retrieval: RetrievalConfig = dataclass_field(
         default_factory=lambda: RetrievalConfig(local_files_only=True)
     )
@@ -44,6 +58,8 @@ class Config:
     def __post_init__(self) -> None:
         if type(self.framing_allowance_tokens) is not int or self.framing_allowance_tokens < 0:
             raise ValueError("framing_allowance_tokens must be a nonnegative integer")
+        if self.frozen_identity is not None and not isinstance(self.frozen_identity, Mapping):
+            raise ValueError("frozen_identity must be a JSON object")
         if self.tokenizer_path is None and self.tokenizer_sha256 is None:
             return
         if (
@@ -66,7 +82,13 @@ class Config:
     def snapshot(self) -> dict:
         """Record the resolved requested settings without local paths."""
         settings = asdict(self)
-        del settings["tokenizer_path"]
+        for name in (
+            "tokenizer_path",
+            "frozen_identity",
+            "manifest",
+            "approvals",
+        ):
+            del settings[name]
         del settings["retrieval"]["cache_dir"]
         if self.tokenizer_sha256 is not None:
             settings["tokenizer_sha256"] = self.tokenizer_sha256.lower()
@@ -126,6 +148,8 @@ SHARED_SOURCES = (
     "src/run_files.py",
     "src/run_store.py",
     "src/run_claims.py",
+    "src/routing.py",
+    "src/approval.py",
     "src/llm.py",
     "src/context.py",
     "src/paper_loader.py",
@@ -196,6 +220,30 @@ def build_identity(
     )
 
 
+def trust_roots(config: Config) -> dict[str, dict[str, str | None]]:
+    """Record every frozen or configured file that grants a run its trust."""
+    if config.split == "synthetic":
+        return {}
+    files = {
+        "originals": ORIGINAL_INPUTS,
+        "paper_sources": tuple(ROOT / name for name in PAPER_SOURCES),
+        "manifest": (config.manifest or MANIFEST,),
+        "approvals": (config.approvals or APPROVALS,),
+    }
+
+    def recorded(path: Path) -> tuple[str, str | None]:
+        resolved = path.resolve()
+        name = (
+            str(resolved.relative_to(ROOT))
+            if resolved.is_relative_to(ROOT)
+            else str(resolved)
+        )
+        digest = sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        return name, digest
+
+    return {kind: dict(map(recorded, paths)) for kind, paths in files.items()}
+
+
 def build_provenance(config, inputs, snapshot, method, examples):
     settings = config.snapshot()
     effective = config.effective_snapshot()
@@ -206,6 +254,7 @@ def build_provenance(config, inputs, snapshot, method, examples):
         "method": config.method,
         "backend": config.backend,
         "input": str(inputs),
+        "trust_roots": trust_roots(config),
         "config": settings,
         "effective_config": effective,
         "identity": asdict(identity),
