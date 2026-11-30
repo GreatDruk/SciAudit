@@ -226,7 +226,7 @@ def test_comparison_rejects_retrieved_bid_outside_its_context(example, loader) -
         parsed(prediction()),
         parsed(assessment()),
         blocks,
-        Completion(FakeClient([comparison(final=prediction(bid="b004"))]), 0, 100, 4200),
+        Completion(FakeClient([comparison(final=prediction(bid="b004"))]), 0, 100, 4400),
         loader.schemas,
         4,
     )
@@ -594,3 +594,8 @@ def test_self_check_journal_validates_full_and_failed_stage_sequences(
         )
         == 4
     )
+
+
+def test_comparison_prompt_states_the_enforced_reply_shape() -> None:
+    assert "an object with exactly five fields" in SELF_CHECK_PROMPT
+    assert "Add no other keys at either level" in SELF_CHECK_PROMPT

@@ -83,11 +83,12 @@ blocks, whether it matches the preliminary prediction, matches the independent a
 a new answer. Treat a numeric token mismatch as a diagnostic, not as proof of an error. Request an
 additional search only for a material gap that more retrieval could resolve.
 Return only a JSON object with the following fields:
-- prediction: exactly verdict, predicted_eids, confidence, issue_tags and rationale_short,
-  following the rules above. Give the best answer the current blocks support as a fallback.
+- prediction: an object with exactly five fields: verdict, predicted_eids, confidence, issue_tags
+  and rationale_short, following the rules above. Give the best answer the current blocks support as a fallback.
   Omit it only if requesting a search and unable to answer;
 - review_reason: a nonempty string naming what you checked and why the blocks support your prediction, or the gap;
-- search_queries: optional array of compact, nonempty, unique refined queries about the evidence gap."""
+- search_queries: optional array of compact, nonempty, unique refined queries about the evidence gap.
+Add no other keys at either level and do not wrap the object in markdown."""
 )
 
 
