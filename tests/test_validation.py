@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -6,8 +7,10 @@ import pytest
 from src.validation import (
     DataValidationError,
     Schemas,
+    parse_json_object,
     read_records,
     validate_references,
+    validate_schema,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -203,3 +206,68 @@ def test_review_may_omit_its_suggested_evidence(tmp_path: Path) -> None:
     )
     records = Schemas(ROOT / "schemas").read("review", path)
     validate_references("review", records, {"demo_01": {"b003"}})
+
+
+@pytest.mark.parametrize(
+    ("text", "diagnostic", "column"),
+    [
+        ('{"outer": {"key": 1, "key": 2}}', "invalid JSON: duplicate JSON key 'key'", None),
+        ('{"key":}', "invalid JSON: Expecting value", 8),
+        ("[]", "expected a JSON object", None),
+        ('{"key": NaN}', "invalid JSON: non-finite JSON number 'NaN'", None),
+        ('{"key": Infinity}', "invalid JSON: non-finite JSON number 'Infinity'", None),
+        ('{"key": -Infinity}', "invalid JSON: non-finite JSON number '-Infinity'", None),
+        ('{"key": 1e999}', "invalid JSON: non-finite JSON number '1e999'", None),
+        ("", "invalid JSON: Expecting value", 1),
+    ],
+)
+def test_text_and_jsonl_reject_the_same_invalid_records(
+    tmp_path: Path, text: str, diagnostic: str, column: int | None
+) -> None:
+    path = tmp_path / "records.jsonl"
+    path.write_text(f"{{}}\n{text}\n", encoding="utf-8")
+    with pytest.raises(DataValidationError) as text_error:
+        parse_json_object(text, location="model response")
+    with pytest.raises(DataValidationError) as file_error:
+        read_records(path, jsonl=True)
+    text_location = "model response"
+    file_location = f"{path}:2"
+    if column is not None:
+        text_location += f":1:{column}"
+        file_location += f":{column}"
+    assert str(text_error.value) == f"{text_location}: {diagnostic}"
+    assert str(file_error.value) == f"{file_location}: {diagnostic}"
+
+
+@pytest.mark.parametrize(
+    ("literal", "number"),
+    [("0.123456789012345678901", Decimal("0.123456789012345678901")), ("1.0", 1)],
+)
+def test_text_preserves_exact_numbers_through_validation(
+    tmp_path: Path, literal: str, number: Decimal | int
+) -> None:
+    schemas = Schemas(ROOT / "schemas")
+    data = example("prediction", confidence=None)
+    text = json.dumps(data).replace('"confidence": null', f'"confidence": {literal}')
+    path = tmp_path / "prediction.jsonl"
+    path.write_text(text, encoding="utf-8")
+    record = parse_json_object(text, location=f"{path}:1")
+    validate_schema(schemas.validator("prediction"), record.data, record.location)
+    assert (record,) == schemas.read("prediction", path)
+    assert record.data["confidence"] == number
+    assert type(record.data["confidence"]) is type(number)
+
+
+def test_text_schema_rejection_is_distinct_from_parsing(tmp_path: Path) -> None:
+    schemas = Schemas(ROOT / "schemas")
+    path = tmp_path / "inputs.jsonl"
+    data = json.loads((EXAMPLES / "inputs.jsonl").read_bytes())
+    write_record(path, {**data, "predicted_eids": ["b003"]})
+    record = parse_json_object(path.read_text(encoding="utf-8"), location=f"{path}:1")
+    with pytest.raises(DataValidationError) as text_error:
+        validate_schema(schemas.validator("input"), record.data, record.location)
+    with pytest.raises(DataValidationError) as file_error:
+        schemas.read("input", path)
+    assert str(text_error.value) == str(file_error.value)
+    assert str(text_error.value).startswith(f"{path}:1: $: Additional properties")
+    assert "predicted_eids" in str(text_error.value)

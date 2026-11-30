@@ -60,8 +60,13 @@ def _finite_number(literal: str) -> int | Decimal:
     return int(value) if value == value.to_integral_value() else value
 
 
-def _read_object(text: str, path: Path, line: int) -> Record:
-    location = f"{path}:{line}"
+def parse_json_object(text: str, *, location: str) -> Record:
+    """Parse a strict JSON object and retain its location for validation."""
+    return _parse_json_object(text, location)
+
+
+def _parse_json_object(text: str, source: str, *, line: int | None = None) -> Record:
+    location = source if line is None else f"{source}:{line}"
     try:
         data = json.loads(
             text,
@@ -70,8 +75,9 @@ def _read_object(text: str, path: Path, line: int) -> Record:
             parse_float=_finite_number,
         )
     except json.JSONDecodeError as exc:
+        error_line = exc.lineno if line is None else line + exc.lineno - 1
         raise DataValidationError(
-            f"{path}:{line + exc.lineno - 1}:{exc.colno}: invalid JSON: {exc.msg}"
+            f"{source}:{error_line}:{exc.colno}: invalid JSON: {exc.msg}"
         ) from exc
     except (ValueError, RecursionError) as exc:
         raise DataValidationError(f"{location}: invalid JSON: {exc}") from exc
@@ -95,13 +101,13 @@ def read_records(path: Path, *, jsonl: bool) -> tuple[Record, ...]:
         ) from exc
 
     if not jsonl:
-        return (_read_object(text, path, 1),)
+        return (_parse_json_object(text, str(path), line=1),)
     if not text:
         return ()
     # Split only at LF. Other Unicode line separators can be part of a JSON
     # string, and a final LF terminates a record without adding an empty one.
     return tuple(
-        _read_object(value, path, line)
+        _parse_json_object(value, str(path), line=line)
         for line, value in enumerate(text.removesuffix("\n").split("\n"), 1)
     )
 
