@@ -289,7 +289,7 @@ def test_malformed_analysis_fails_before_retrieval_or_verification(
 
 
 def test_invalid_analysis_json_is_a_stage_failure(example, loader) -> None:
-    result, client = run(example, loader, ['{"methods":']) 
+    result, client = run(example, loader, ['{"methods":'])
     assert isinstance(result, FailureOutcome)
     assert result.reason == "invalid_json"
     assert len(client.calls) == 1
