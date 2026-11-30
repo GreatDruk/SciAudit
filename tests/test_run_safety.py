@@ -985,7 +985,9 @@ def test_sanitized_export_omits_private_self_check_fields(paths):
         assessment(),
         comparison(final=prediction(rationale=final), reason=reason, queries=[query]),
     ])
-    config = replace(CONFIG, method="agent", self_check=True, retrieval=bm25().config)
+    config = replace(
+        CONFIG, method="agent", self_check=True, iterative_retrieval=False, retrieval=bm25().config,
+    )
     assert run(config, paths, client=client) == 0
 
     private = json.loads((_directory(paths) / "trace.jsonl").read_bytes())
@@ -1007,6 +1009,126 @@ def test_sanitized_export_omits_private_self_check_fields(paths):
     )
     for value in (preliminary, final, reason, query):
         assert value.encode() not in exported
+
+
+@pytest.mark.parametrize("entry", ["checkpoint", "finalized", "checker"])
+@pytest.mark.parametrize("fault", [
+    "self-check-missing", "self-check-extra", "review-audit-trail",
+    "transition-missing", "assessment-schema", "assessment-context", "preliminary", "comparison-final",
+    "search-missing", "search-disabled", "search-exhausted", "search-call-cap",
+    "iterative-context", "final-verification-record", "failure-call-cap",
+])
+def test_forged_agent_journal_is_rejected(paths, monkeypatch, entry, fault):
+    from scripts.check_submission import Report, check_runs
+    from tests.test_agent_tracer import ANALYSIS, bm25
+    from tests.test_iterative_retrieval import FIRST, SearchSpy
+    from tests.test_self_check import assessment, comparison, prediction
+
+    base = Config(method="agent", retrieval=bm25().config)
+    search_faults = {
+        "search-missing", "search-disabled", "search-exhausted",
+        "search-call-cap", "iterative-context", "final-verification-record",
+    }
+    actual_options = {
+        "self-check-missing": {"self_check": False},
+        "search-missing": {"iterative_retrieval": False},
+        "failure-call-cap": {"agent_max_content_calls": 0},
+    }
+    declared_options = {
+        "self-check-extra": {"self_check": False},
+        "search-disabled": {"iterative_retrieval": False},
+        "search-exhausted": {"agent_max_iterations": 0},
+        "search-call-cap": {"agent_max_content_calls": 4},
+        "failure-call-cap": {"agent_max_content_calls": 1},
+    }
+    actual = replace(base, **actual_options.get(fault, {}))
+    declared = replace(base, **declared_options.get(fault, {}))
+    answers = [
+        ANALYSIS, prediction(), assessment(),
+        comparison(final=prediction(rationale="Revised explanation."),
+                   queries=["primary results"] if fault in search_faults else None),
+        prediction("b006"),
+    ]
+    if fault in search_faults:
+        refined = FIRST if fault == "search-call-cap" else ("b006",)
+        monkeypatch.setattr(runner, "Retriever", lambda _: SearchSpy([FIRST, refined]))
+
+    class StopBeforePublish(Exception):
+        pass
+
+    with monkeypatch.context() as patch:
+        if entry == "checkpoint":
+            def stop(_store):
+                raise StopBeforePublish
+
+            patch.setattr(storage.RunStore, "publish", stop)
+            with pytest.raises(StopBeforePublish):
+                run(actual, paths, client=FakeClient(answers))
+        else:
+            assert run(actual, paths, client=FakeClient(answers)) == int(fault == "failure-call-cap")
+
+    directory = _directory(paths)
+    checkpoint = directory / ".checkpoint.jsonl"
+    trace_file = directory / "trace.jsonl"
+    if entry == "checkpoint":
+        header, *events = _read_journal(checkpoint)
+        trace = events[-1]["trace"]
+    else:
+        trace, = _read_journal(trace_file)
+    stages = {stage["trace"]["stage"]: stage for stage in trace["stages"]}
+    compare = stages.get("self_check_comparison", {}).get("trace")
+    assess = stages.get("self_check_assessment")
+    if fault == "review-audit-trail":
+        for field in ("preliminary", "final", "review_reason", "decision", "search_queries", "diagnostics"):
+            del compare[field]
+    if fault == "transition-missing":
+        del compare["review_reason"]
+    if fault in {"review-audit-trail", "assessment-schema"}:
+        assess["record"]["data"]["verdict"] = "invalid"
+    if fault == "assessment-context":
+        assess["trace"]["context_bids"] = []
+    if fault == "preliminary":
+        compare["preliminary"]["rationale_short"] = "A different preliminary answer."
+    if fault == "comparison-final":
+        compare["final"]["rationale_short"] = "A different final answer."
+    if fault == "iterative-context":
+        stages["iterative_retrieval"]["record"]["data"]["new_context_bids"] = ["b005"]
+    if fault == "final-verification-record":
+        stages["final_verification"]["record"]["data"]["rationale_short"] = "An unpublished answer."
+
+    schemas = runner.Schemas(ROOT / "schemas")
+    snapshot = paths.inputs.read_bytes()
+    examples = runner._load_synthetic(paths.inputs, snapshot, schemas)
+    provenance = runner.build_provenance(declared, paths.inputs, snapshot, METHODS["agent"], examples)
+    if entry == "checkpoint":
+        journal = files.json_lines(events)
+        header["provenance"].update(provenance)
+        header["sha256"] = sha256(journal).hexdigest()
+        checkpoint.write_bytes(files.json_lines([header]) + journal)
+    else:
+        trace_file.write_bytes(files.json_lines([trace]))
+        manifest_file = directory / "run.json"
+        manifest, = _read_journal(manifest_file)
+        manifest.update(provenance)
+        manifest["publication"]["sha256"]["trace"] = sha256(trace_file.read_bytes()).hexdigest()
+        manifest["final_fingerprint"] = files.final_fingerprint(manifest, manifest["publication"])
+        manifest_file.write_bytes(files.json_lines([manifest]))
+
+    if entry == "checker":
+        report = Report()
+        runs = check_runs(paths.log_dir, sha256(snapshot).hexdigest(),
+                          runner.bids_by_instance(examples), schemas, report)
+        assert not runs and len(report.invalid) == 1
+        assert report.invalid[0].endswith(": invalid_checkpoint_trace")
+    else:
+        client = FakeClient([])
+        with pytest.raises(RunError, match="invalid_checkpoint_trace"):
+            run(declared, _resume(paths), client=client)
+        assert not client.calls
+
+
+def _read_journal(path):
+    return [record.data for record in files.parse_lines(path.read_bytes(), path, "bad test journal")]
 
 
 def test_sanitized_export_rejects_secret_in_every_string_slot():

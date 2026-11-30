@@ -18,6 +18,7 @@ from .run_files import (
     fingerprint,
     install_new,
     json_lines,
+    outcome_settings,
     path_key,
     private_destination,
     publication_record,
@@ -52,6 +53,7 @@ class RunStore:
             for path in self.finals.values()
         }
         self.provenance = provenance
+        self.outcome_settings = outcome_settings(provenance, self.checkpoint)
         self.started = datetime.now(UTC).isoformat()
         self.ended = None
         self.journal = b""
@@ -150,7 +152,10 @@ class RunStore:
             row["event"] != "outcome" or type(row["attempt"]) is not int or row["attempt"] != attempt
         ):
             raise RunError(location, "invalid_checkpoint_outcome")
-        calls = validate_outcome(instance, row["result"], row["trace"], self.bids, self.validator, location, method=self.provenance["method"])
+        calls = validate_outcome(
+            instance, row["result"], row["trace"], self.bids, self.validator,
+            location, settings=self.outcome_settings,
+        )
         if bool(calls) != bool(attempt):
             raise RunError(location, "missing_call_intent")
         self.outcomes[instance] = row

@@ -571,7 +571,8 @@ def test_self_check_journal_validates_full_and_failed_stage_sequences(
             journal(complete),
             bids,
             validator,
-            "trace", method="agent")
+            "trace", settings=Config(method="agent").effective_snapshot(),
+        )
         == 4
     )
 
@@ -584,6 +585,7 @@ def test_self_check_journal_validates_full_and_failed_stage_sequences(
     published = {"instance_id": INSTANCE, "reason": failed.reason}
     assert (
         validate_outcome(
-            INSTANCE, published, journal(failed), bids, validator, "trace", method="agent")
+            INSTANCE, published, journal(failed), bids, validator, "trace", settings=Config(method="agent").effective_snapshot(),
+        )
         == 4
     )

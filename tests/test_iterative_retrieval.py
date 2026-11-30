@@ -101,7 +101,7 @@ def run(example, schemas, rankings, reply, *, final=FINAL, budget=32768, counter
     return outcome, client, retriever
 
 
-def check_trace(outcome, example, schemas, trace=None):
+def check_trace(outcome, example, schemas, trace=None, **limits):
     result = (
         outcome.prediction.data if isinstance(outcome, PredictionOutcome)
         else {"instance_id": outcome.instance_id, "reason": outcome.reason}
@@ -109,7 +109,7 @@ def check_trace(outcome, example, schemas, trace=None):
     return validate_outcome(
         outcome.instance_id, result, trace or journal(outcome),
         {outcome.instance_id: example.paper.blocks_by_bid}, schemas.validator("prediction"),
-        "test", method="agent",
+        "test", settings=runner.Config(method="agent", **limits).effective_snapshot(),
     )
 
 
@@ -165,7 +165,11 @@ def test_search_terminal_paths_use_only_the_same_comparison_answer(
     example, schemas, options, rankings, expected_searches, fallback, reason,
 ):
     outcome, client, retriever = run(example, schemas, rankings, request(fallback), **options)
-    assert len(client.calls) == check_trace(outcome, example, schemas) == 4
+    settings = {
+        {"max_iterations": "agent_max_iterations", "max_content_calls": "agent_max_content_calls"}.get(key, key): value
+        for key, value in options.items()
+    }
+    assert len(client.calls) == check_trace(outcome, example, schemas, **settings) == 4
     assert len(retriever.calls) == 1 + expected_searches
     assert outcome.stages[4].trace.preliminary == parsed(PRELIMINARY)
     if reason is None:
@@ -189,7 +193,7 @@ def test_call_cap_is_checked_at_every_initial_dispatch(example, schemas, cap):
     assert isinstance(outcome, FailureOutcome)
     assert outcome.reason == "content_call_limit"
     assert outcome.failure.trace.content_calls == 0
-    assert len(client.calls) == check_trace(outcome, example, schemas) == cap
+    assert len(client.calls) == check_trace(outcome, example, schemas, agent_max_content_calls=cap) == cap
 
 
 @pytest.mark.parametrize(

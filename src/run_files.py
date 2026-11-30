@@ -262,6 +262,31 @@ def verify_config_digest(actual: dict, location) -> None:
         raise RunError(location, "config_digest_mismatch")
 
 
+def outcome_settings(provenance, location):
+    """Read the effective stage settings covered by the run fingerprint."""
+    identity = provenance.get("identity")
+    settings = provenance.get("effective_config")
+    algorithm = identity.get("algorithm") if isinstance(identity, dict) else None
+    if (
+        not isinstance(settings, dict)
+        or not isinstance(algorithm, dict)
+        or fingerprint(identity) != provenance.get("run_fingerprint")
+        or fingerprint(algorithm) != provenance.get("algorithm_fingerprint")
+        or settings.get("method") != provenance.get("method")
+        or not _member(settings.get("method"), {"agent", "baseline"})
+        or any(key not in settings or settings[key] != identity.get(key) for key in ("split", "seed"))
+        or fingerprint({key: value for key, value in settings.items() if key not in {"split", "seed"}})
+        != algorithm.get("config_sha256")
+    ):
+        raise RunError(location, "identity_config_mismatch")
+    if settings["method"] == "agent" and (
+        any(type(settings.get(key)) is not bool for key in ("self_check", "iterative_retrieval"))
+        or any(not _count(settings.get(key)) for key in ("agent_max_iterations", "agent_max_content_calls"))
+    ):
+        raise RunError(location, "identity_config_mismatch")
+    return settings
+
+
 def compare_identity(expected: dict, actual: dict, location, prefix="") -> None:
     for key, value in expected.items():
         if not prefix and key in {"code_revision", "config", "config_sha256"}:
@@ -294,6 +319,7 @@ AGENT_STAGES = (
     "final_verification",
 )
 RETRIEVAL_STAGES = {"retrieval", "iterative_retrieval"}
+COMPARISON_FIELDS = {"preliminary", "final", "review_reason", "decision", "search_queries", "diagnostics"}
 REPAIRS = frozenset({"bom", "markdown_fence"})
 REASONS = {
     "client_error",
@@ -420,7 +446,126 @@ def _response(value):
     )
 
 
-def validate_outcome(instance, result, trace, bids, validator, location, trace_location=None, *, method):
+def _validate_stage_prediction(stage, data, instance, validator, error):
+    if "instance_id" in data:
+        raise error
+    record = Record(stage["record"]["location"], {**data, "instance_id": instance})
+    try:
+        validate_schema(validator, record.data, record.location)
+        validate_references("prediction", (record,), {instance: stage["trace"]["context_bids"]})
+    except DataValidationError:
+        raise error from None
+
+
+def _validate_comparison(stages, instance, validator, can_refine, error):
+    preliminary = stages["verification"]["record"]["data"]
+    for name in ("self_check_assessment", "self_check_comparison"):
+        stage = stages.get(name)
+        if stage is None:
+            continue
+        item = stage["trace"]
+        if name == "self_check_assessment" and "record" in stage:
+            _validate_stage_prediction(stage, stage["record"]["data"], instance, validator, error)
+            continue
+        if fingerprint(item.get("preliminary")) != fingerprint(preliminary):
+            raise error
+        if "reason" in stage and not (COMPARISON_FIELDS - {"preliminary"}) & item.keys():
+            continue  # The call failed before a comparison could be made.
+        if name != "self_check_comparison" or not COMPARISON_FIELDS <= item.keys():
+            raise error
+        final = item["final"]
+        decision = "search" if final is None else ("retain" if final == preliminary else "revise")
+        queries = item["search_queries"]
+        if item["decision"] != decision or (final is None and not queries):
+            raise error
+        if (item["diagnostics"] is None) != (final is None):
+            raise error
+        if "reason" in stage:
+            if final is not None or can_refine or stage["reason"] not in {"schema_error", "reference_error"}:
+                raise error
+        else:
+            if fingerprint(stage["record"]["data"]) != fingerprint(final or {}):
+                raise error
+            if final is not None:
+                _validate_stage_prediction(stage, final, instance, validator, error)
+
+
+def _agent_answer(stages, names, failure, settings, instance, bids, validator, error):
+    by_name = dict(zip(names, stages))
+    verification = by_name.get("verification", {})
+    comparison = by_name.get("self_check_comparison", {})
+    iterative = by_name.get("iterative_retrieval", {})
+    can_refine = (
+        settings["iterative_retrieval"]
+        and settings["agent_max_iterations"] > 0
+        and settings["agent_max_content_calls"] >= 5
+    )
+    refine = can_refine and "record" in comparison and bool(comparison["trace"].get("search_queries"))
+    new_bids = iterative.get("record", {}).get("data", {}).get("new_context_bids")
+
+    # The active path can end early only at a failed stage.
+    length = next(
+        length for length, allowed in (
+            (3, not settings["self_check"]),  # Verification
+            (5, not refine),                 # Self-check comparison
+            (6, new_bids == []),              # Search found no new usable blocks
+            (7, True),                        # Final Verification after search
+        ) if allowed
+    )
+    expected = AGENT_STAGES[:length]
+    if names != (expected[:len(names)] if failure else expected):
+        raise error
+    if "record" in verification:
+        _validate_stage_prediction(verification, verification["record"]["data"], instance, validator, error)
+        _validate_comparison(by_name, instance, validator, can_refine, error)
+    if iterative:
+        _validate_iterative(by_name, bids, error)
+    return comparison if names[-1] == "iterative_retrieval" else stages[-1]
+
+
+def _validate_iterative(stages, bids, error):
+    iterative = stages["iterative_retrieval"]
+    queries = stages["self_check_comparison"]["trace"]["search_queries"]
+    searches = iterative["trace"].get("searches")
+    if not searches or [search.get("requested_query") for search in searches] != list(queries[:len(searches)]):
+        raise error
+    if "reason" in iterative:
+        return
+    candidates = iterative["trace"].get("candidates")
+    candidate_row = lambda row: isinstance(row, dict) and _member(row.get("bid"), bids)
+    if len(searches) != len(queries) or not _sequence(candidates, candidate_row):
+        raise error
+    merged = {row["bid"] for row in candidates}
+    if len(merged) != len(candidates):
+        raise error
+    data = iterative["record"]["data"]
+    new_bids = data.get("new_context_bids")
+    pins = data.get("pinned_bids", ())
+    final = stages.get("final_verification", {}).get("trace")
+    if (
+        not data.keys() <= {"new_context_bids", "pinned_bids"}
+        or ("new_context_bids" not in data and (not pins or not final or final["content_calls"]))
+        or not _sequence(pins, lambda bid: _member(bid, merged))
+        or ("new_context_bids" in data and not _sequence(new_bids, lambda bid: _member(bid, merged)))
+    ):
+        raise error
+    if final and final["content_calls"]:
+        initial = stages["retrieval"]["record"]["data"].get("candidates")
+        if not _sequence(initial, candidate_row):
+            raise error
+        initial_bids = {candidate["bid"] for candidate in initial}
+        context = final["context_bids"]
+        expected_new = [bid for bid in context if bid not in initial_bids]
+        if (
+            not expected_new
+            or list(new_bids) != expected_new
+            or not pins
+            or not set(pins) <= set(context) <= merged
+        ):
+            raise error
+
+
+def validate_outcome(instance, result, trace, bids, validator, location, trace_location=None, *, settings):
     """Validate baseline and agent outcome shapes, including the answering context."""
     if not isinstance(result, dict) or result.get("instance_id") != instance:
         raise RunError(location, "invalid_checkpoint_outcome")
@@ -443,16 +588,16 @@ def validate_outcome(instance, result, trace, bids, validator, location, trace_l
     stages = trace["stages"]
     if not isinstance(stages, list) or not stages:
         raise error
-    names = [
+    names = tuple(
         stage.get("trace", {}).get("stage")
         if isinstance(stage, dict) and isinstance(stage.get("trace"), dict)
         else None
         for stage in stages
-    ]
+    )
     expected = (
-        ["baseline"]
-        if method == "baseline"
-        else list(AGENT_STAGES[: len(stages)])
+        ("baseline",)
+        if settings["method"] == "baseline"
+        else AGENT_STAGES[:len(stages)]
     )
     if names != expected:
         raise error
@@ -487,7 +632,7 @@ def validate_outcome(instance, result, trace, bids, validator, location, trace_l
                 "searches",
             ),
             stage=lambda value, name=name: value == name,
-            call_type=lambda value: value in {"main_call", "secondary_call"},
+            call_type=lambda value: _member(value, {"main_call", "secondary_call"}),
             context_bids=lambda values: _sequence(values, lambda bid: _member(bid, bids[instance])),
             content_calls=lambda count: _count(count) and count <= 1,
             transport_attempts=_count,
@@ -504,7 +649,7 @@ def validate_outcome(instance, result, trace, bids, validator, location, trace_l
                     "review_reason",
                     lambda value: isinstance(value, str) and bool(value.strip()),
                 ),
-                ("decision", lambda value: value in {"retain", "revise", "search"}),
+                ("decision", lambda value: _member(value, {"retain", "revise", "search"})),
                 (
                     "search_queries",
                     lambda values: _sequence(
@@ -536,55 +681,27 @@ def validate_outcome(instance, result, trace, bids, validator, location, trace_l
             item["content_calls"] != 1 or item["response"] is None
         ):
             raise error
-        if name == "iterative_retrieval":
-            queries = stages[4]["trace"].get("search_queries")
-            searches = item.get("searches")
-            if not queries or not searches:
-                raise error
-            requested = [search.get("requested_query") for search in searches]
-            if requested != list(queries[:len(searches)]):
-                raise error
-            if not is_failure and len(searches) != len(queries):
-                raise error
-        if name == "final_verification" and item["content_calls"]:
-            refined = stages[5]["record"]["data"]
-            new_bids = refined.get("new_context_bids")
-            pins = refined.get("pinned_bids")
-            initial = stages[1]["record"]["data"].get("candidates")
-            if not _sequence(initial, lambda row: isinstance(row, dict) and _member(row.get("bid"), bids[instance])):
-                raise error
-            initial_bids = {candidate["bid"] for candidate in initial}
-            expected_new = [
-                candidate_bid for candidate_bid in context if candidate_bid not in initial_bids
-            ]
-            if (
-                not expected_new
-                or new_bids != expected_new
-                or not pins
-                or not _sequence(pins, lambda bid, context=context: _member(bid, context))
-            ):
+        if settings["method"] == "agent" and name not in RETRIEVAL_STAGES:
+            capped = stage.get("reason") == "content_call_limit"
+            if (calls == settings["agent_max_content_calls"]) != capped or (capped and item["content_calls"]):
                 raise error
         calls += item["content_calls"]
     stage = stages[-1]
     if failure != ("reason" in stage):
         raise error
+    answer = stage
+    if settings["method"] == "agent":
+        answer = _agent_answer(stages, names, failure, settings, instance, bids[instance], validator, error)
     if failure:
         if stage["reason"] != result["reason"]:
             raise error
         return calls
-    if expected[-1] == "iterative_retrieval":
-        if stage["record"]["data"].get("new_context_bids") != []:
-            raise error
-        # The same comparison response is still the answering call.
-        stage = stages[-2]
-    elif expected[-1] not in {"baseline", "verification", "self_check_comparison", "final_verification"}:
-        raise error
-    context = stage["trace"]["context_bids"]
+    context = answer["trace"]["context_bids"]
     try:
         validate_references("prediction", (Record(location, result),), {instance: context})
     except DataValidationError:
         raise RunError(location, "evidence_outside_context") from None
-    data = stage["record"]["data"]
+    data = answer["record"]["data"]
     if "instance_id" in data or fingerprint({**data, "instance_id": instance}) != fingerprint(result):
         raise error
     return calls
@@ -625,6 +742,7 @@ def verify_committed(read, finals, provenance, bids, validator):
     path = finals["manifest"]
     manifest = read_manifest(read, path)
     compare_identity(provenance, manifest, path)
+    settings = outcome_settings(manifest, path)
     publication = manifest.get("publication")
     expected = publication.get("sha256") if isinstance(publication, dict) else None
     if not isinstance(expected, dict):
@@ -657,7 +775,7 @@ def verify_committed(read, finals, provenance, bids, validator):
             validator,
             row.location,
             traces[instance].location,
-            method=provenance["method"],
+            settings=settings,
         )
     for kind, digest in hashes.items():
         if expected.get(kind) != digest:

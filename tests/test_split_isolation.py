@@ -590,8 +590,11 @@ def test_provenance_records_every_trust_path(tmp_path):
     assert runner.run(config, paths, client=runner.FakeClient([runner.EXAMPLE_ANSWER])) == 0
     (directory,) = paths.log_dir.iterdir()
     roots = json.loads((directory / "run.json").read_bytes())["trust_roots"]
-    assert roots["manifest"] == {str(manifest.resolve()): sha256(b"").hexdigest()}
-    assert roots["approvals"] == {str(approvals.resolve()): sha256(b"").hexdigest()}
+    recorded_dir = tmp_path.resolve()
+    if recorded_dir.is_relative_to(runner.ROOT):
+        recorded_dir = recorded_dir.relative_to(runner.ROOT)
+    assert roots["manifest"] == {str(recorded_dir / manifest.name): sha256(b"").hexdigest()}
+    assert roots["approvals"] == {str(recorded_dir / approvals.name): sha256(b"").hexdigest()}
     assert roots["originals"] == {
         str(path.relative_to(runner.ROOT)): sha256(path.read_bytes()).hexdigest()
         for path in runner.ORIGINAL_INPUTS

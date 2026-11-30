@@ -390,7 +390,7 @@ def test_agent_journal_shape_accepts_and_checks_stage_sequence(example, loader) 
             bids,
             validator,
             "trace",
-            method="agent",
+            settings=Config(method="agent", self_check=False).effective_snapshot(),
         )
         == 2
     )
@@ -404,7 +404,7 @@ def test_agent_journal_shape_accepts_and_checks_stage_sequence(example, loader) 
             bids,
             validator,
             "trace",
-            method="agent",
+            settings=Config(method="agent", self_check=False).effective_snapshot(),
         )
 
 
@@ -423,7 +423,7 @@ def test_agent_journal_shape_accepts_a_stage_failure(example, loader) -> None:
             bids,
             loader.schemas.validator("prediction"),
             "trace",
-            method="agent",
+            settings=Config(method="agent", self_check=False).effective_snapshot(),
         )
         == 1
     )
@@ -556,7 +556,8 @@ def test_journal_stages_are_bound_to_the_method(example, loader) -> None:
 
     def check(trace, method):
         return validate_outcome(
-            example.claim.instance_id, result.prediction.data, trace, bids, validator, "trace", method=method
+            example.claim.instance_id, result.prediction.data, trace, bids, validator, "trace",
+            settings=Config(method=method, self_check=False).effective_snapshot(),
         )
 
     lone = journal(result)

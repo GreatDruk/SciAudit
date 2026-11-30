@@ -161,6 +161,11 @@ def _check_run(directory: Path, inputs_digest: str | None, bids: dict, schemas: 
     except OSError as exc:
         report.invalid.append(f"{manifest_path}: cannot read run manifest: {exc}")
         return None
+    try:
+        settings = run_files.outcome_settings(manifest, manifest_path)
+    except run_files.RunError as exc:
+        report.invalid.append(str(exc))
+        return None
     publication = manifest.get("publication")
     if not isinstance(publication, dict) or not isinstance(publication.get("sha256"), dict):
         report.invalid.append(f"{manifest_path}: invalid publication record")
@@ -212,7 +217,13 @@ def _check_run(directory: Path, inputs_digest: str | None, bids: dict, schemas: 
         except DataValidationError as exc:
             report.invalid.append(str(exc))
     if "trace" in raws:
-        traced = {record.data.get("instance_id") for record in raws["trace"]}
+        traced = set()
+        for record in raws["trace"]:
+            instance = record.data.get("instance_id")
+            if not isinstance(instance, str) or instance not in outcomes or instance in traced:
+                report.invalid.append(f"{record.location}: unexpected or duplicate trace row")
+                continue
+            traced.add(instance)
         for instance in outcomes:
             if instance not in traced:
                 report.incomplete.append(f"{streams['trace']}: no trace row for {instance!r}")
@@ -222,7 +233,10 @@ def _check_run(directory: Path, inputs_digest: str | None, bids: dict, schemas: 
         and bids
         and set(outcomes) <= set(bids)
     ):
-        _validate_run_outcomes(raws, outcomes, bids, schemas, report, method)
+        invalid_before = len(report.invalid)
+        _validate_run_outcomes(raws, bids, schemas, report, settings)
+        if len(report.invalid) != invalid_before:
+            return None
     predictions_digest = digests.get("predictions")
     if not isinstance(method, str) or not isinstance(publication.get("inputs_sha256"), str):
         return None
@@ -253,20 +267,25 @@ def _check_outcome_streams(raws: dict[str, tuple[Record, ...]], report: Report) 
     return outcomes
 
 
-def _validate_run_outcomes(raws, outcomes, bids, schemas, report, method) -> None:
-    traces = {record.data.get("instance_id"): record for record in raws.get("trace", ())}
+def _validate_run_outcomes(raws, bids, schemas, report, settings) -> None:
+    traces = {
+        record.data["instance_id"]: record for record in raws.get("trace", ())
+        if isinstance(record.data.get("instance_id"), str)
+    }
     validator = schemas.validator("prediction")
-    for record in raws.get("predictions", ()):
-        instance = record.data.get("instance_id")
-        trace = traces.get(instance)
-        if trace is None:
-            continue
-        try:
-            run_files.validate_outcome(
-                instance, record.data, trace.data, bids, validator, record.location, trace.location, method=method
-            )
-        except run_files.RunError as exc:
-            report.invalid.append(str(exc))
+    for kind in ("predictions", "failures"):
+        for record in raws.get(kind, ()):
+            instance = record.data.get("instance_id")
+            if not isinstance(instance, str) or instance not in bids or instance not in traces:
+                continue
+            trace = traces[instance]
+            try:
+                run_files.validate_outcome(
+                    instance, record.data, trace.data, bids, validator,
+                    record.location, trace.location, settings=settings,
+                )
+            except run_files.RunError as exc:
+                report.invalid.append(str(exc))
 
 
 def check_raw_links(data_dir: Path, runs: list[FinalizedRun], inputs_digest: str | None, report: Report) -> None:
