@@ -406,11 +406,20 @@ class _Stub(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
-        type(self).requests.append(json.loads(body))
+        request = json.loads(body)
+        type(self).requests.append(request)
+        analysis = request["messages"][0]["content"] == runner.ANALYSIS_PROMPT
         payload = json.dumps(
             {
                 "choices": [
-                    {"message": {"content": runner.EXAMPLE_ANSWER}, "finish_reason": "stop"}
+                    {
+                        "message": {
+                            "content": runner.EXAMPLE_ANALYSIS
+                            if analysis
+                            else runner.EXAMPLE_ANSWER
+                        },
+                        "finish_reason": "stop",
+                    }
                 ],
                 "model": "served-stub",
             }
@@ -445,6 +454,7 @@ def test_real_config_wires_both_methods_through_loopback(tmp_path, monkeypatch):
                 "provider_approved": True,
                 "model_approved": True,
                 "split": "synthetic",
+                "retrieval": {"mode": "bm25"},
             }
         ),
         encoding="utf-8",
@@ -467,7 +477,7 @@ def test_real_config_wires_both_methods_through_loopback(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
-    assert len(_Stub.requests) == 2
+    assert len(_Stub.requests) == 3
     assert all(request["model"] == "stub-model" for request in _Stub.requests)
 
 

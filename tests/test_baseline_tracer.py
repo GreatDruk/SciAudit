@@ -335,7 +335,6 @@ def test_lone_surrogate_is_traced_and_scored_as_a_failure(paths, surrogate) -> N
 @pytest.mark.parametrize(
     ("flags", "reason"),
     [
-        (("--method", "agent"), "method: unsupported_method"),
         (("--backend", "openai"), "backend: unsupported_backend"),
         (("--split", "control"), "split: unsupported_split"),
         (("--resume",), "resume: unsupported_resume"),

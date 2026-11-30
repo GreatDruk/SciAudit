@@ -32,6 +32,8 @@ class Config:
     temperature: float = 0.0
     max_tokens: int = 1024
     context_budget_tokens: int = 32768
+    # Maximum validated Claim Analysis subqueries passed to one retrieval call.
+    agent_max_queries: int = 4
     # Assumed cost of the provider-added chat template.
     framing_allowance_tokens: int = DEFAULT_FRAMING_ALLOWANCE_TOKENS
     tokenizer_path: Path | None = None
@@ -56,6 +58,8 @@ class Config:
     )
 
     def __post_init__(self) -> None:
+        if type(self.agent_max_queries) is not int or self.agent_max_queries < 1:
+            raise ValueError("agent_max_queries must be a positive integer")
         if type(self.framing_allowance_tokens) is not int or self.framing_allowance_tokens < 0:
             raise ValueError("framing_allowance_tokens must be a nonnegative integer")
         if self.frozen_identity is not None and not isinstance(self.frozen_identity, Mapping):

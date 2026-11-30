@@ -274,7 +274,7 @@ def compare_identity(expected: dict, actual: dict, location, prefix="") -> None:
             raise RunError(location, f"resume_mismatch: {name}")
 
 
-STAGES = {"baseline", "retrieval"}
+STAGES = {"baseline", "analysis", "retrieval", "verification"}
 REPAIRS = frozenset({"bom", "markdown_fence"})
 REASONS = {
     "client_error",
@@ -297,6 +297,7 @@ REASONS = {
     "context_budget_exceeded",
     "context_no_block_fits",
     "no_evidence",
+    "invalid_query",
 }
 RANKS = ("rank", "bm25_rank", "dense_rank")
 SCORES = ("score", "rrf_score", "bm25_score", "dense_score")
@@ -346,7 +347,7 @@ def safe_trace(trace, verified_bids):
             safe["total_latency_s"] = None
         for key, value, allowed_codes in (
             ("stage", item.get("stage"), STAGES),
-            ("call_type", item.get("call_type"), {"main_call"}),
+            ("call_type", item.get("call_type"), {"main_call", "secondary_call"}),
             ("reason", stage.get("reason"), REASONS),
         ):
             if _member(value, allowed_codes):
@@ -398,8 +399,8 @@ def _response(value):
     )
 
 
-def validate_outcome(instance, result, trace, bids, validator, location, trace_location=None):
-    """Validate both baseline outcome shapes, including the answering context."""
+def validate_outcome(instance, result, trace, bids, validator, location, trace_location=None, *, method):
+    """Validate baseline and agent outcome shapes, including the answering context."""
     if not isinstance(result, dict) or result.get("instance_id") != instance:
         raise RunError(location, "invalid_checkpoint_outcome")
     failure = "reason" in result
@@ -419,54 +420,82 @@ def validate_outcome(instance, result, trace, bids, validator, location, trace_l
     ):
         raise error
     stages = trace["stages"]
-    if not isinstance(stages, list) or len(stages) != 1:
+    if not isinstance(stages, list) or not stages:
         raise error
-    stage = stages[0]
-    if not isinstance(stage, dict) or stage.keys() != {
-        "trace",
-        "reason" if failure else "record",
-    }:
+    names = [
+        stage.get("trace", {}).get("stage")
+        if isinstance(stage, dict) and isinstance(stage.get("trace"), dict)
+        else None
+        for stage in stages
+    ]
+    expected = (
+        ["baseline"]
+        if method == "baseline"
+        else ["analysis", "retrieval", "verification"][: len(stages)]
+    )
+    if names != expected:
         raise error
-    item = stage["trace"]
-    if not _shape(
-        item,
-        optional=("candidates", "timings"),
-        stage=lambda value: value == "baseline",
-        call_type=lambda value: value == "main_call",
-        context_bids=lambda values: _sequence(values, lambda bid: _member(bid, bids[instance])),
-        content_calls=lambda count: _count(count) and count <= 1,
-        transport_attempts=_count,
-        attempt_latencies_s=lambda values: _sequence(values, _duration),
-        repairs=lambda values: _sequence(values, lambda value: _member(value, REPAIRS)),
-        total_latency_s=_optional(_duration),
-        response=_optional(_response),
-        request_settings=_optional(lambda value: isinstance(value, dict)),
-        budget=_optional(lambda value: isinstance(value, dict)),
-    ):
-        raise error
-    context = item["context_bids"]
-    if len(context) != len(set(context)) or (not item["content_calls"] and context):
+    calls = 0
+    for name, stage in zip(expected, stages):
+        if not isinstance(stage, dict):
+            raise error
+        is_failure = "reason" in stage
+        if is_failure:
+            if stage.keys() != {"trace", "reason"} or not _member(stage["reason"], REASONS):
+                raise error
+            if name != expected[-1]:
+                raise error
+        elif stage.keys() != {"trace", "record"} or not _shape(
+            stage["record"],
+            location=lambda value: isinstance(value, str),
+            data=lambda data: isinstance(data, dict),
+        ):
+            raise error
+        item = stage["trace"]
+        if not _shape(
+            item,
+            optional=("candidates", "timings"),
+            stage=lambda value, name=name: value == name,
+            call_type=lambda value: value in {"main_call", "secondary_call"},
+            context_bids=lambda values: _sequence(values, lambda bid: _member(bid, bids[instance])),
+            content_calls=lambda count: _count(count) and count <= 1,
+            transport_attempts=_count,
+            attempt_latencies_s=lambda values: _sequence(values, _duration),
+            repairs=lambda values: _sequence(values, lambda value: _member(value, REPAIRS)),
+            total_latency_s=_optional(_duration),
+            response=_optional(_response),
+            request_settings=_optional(lambda value: isinstance(value, dict)),
+            budget=_optional(lambda value: isinstance(value, dict)),
+        ):
+            raise error
+        context = item["context_bids"]
+        if len(context) != len(set(context)) or (not item["content_calls"] and context):
+            raise error
+        if not is_failure and name == "retrieval" and item["content_calls"]:
+            raise error
+        if not is_failure and name != "retrieval" and (
+            item["content_calls"] != 1 or item["response"] is None
+        ):
+            raise error
+        calls += item["content_calls"]
+    stage = stages[-1]
+    if failure != ("reason" in stage):
         raise error
     if failure:
         if stage["reason"] != result["reason"]:
             raise error
-        return item["content_calls"]
-    if item["content_calls"] != 1 or item["response"] is None:
+        return calls
+    if expected[-1] not in {"baseline", "verification"}:
         raise error
+    context = stage["trace"]["context_bids"]
     try:
         validate_references("prediction", (Record(location, result),), {instance: context})
     except DataValidationError:
         raise RunError(location, "evidence_outside_context") from None
-    if not _shape(
-        stage["record"],
-        location=lambda value: isinstance(value, str),
-        data=lambda data: isinstance(data, dict),
-    ):
-        raise error
     data = stage["record"]["data"]
     if "instance_id" in data or fingerprint({**data, "instance_id": instance}) != fingerprint(result):
         raise error
-    return 1
+    return calls
 
 
 def _artifact_rows(read, path):
@@ -536,6 +565,7 @@ def verify_committed(read, finals, provenance, bids, validator):
             validator,
             row.location,
             traces[instance].location,
+            method=provenance["method"],
         )
     for kind, digest in hashes.items():
         if expected.get(kind) != digest:

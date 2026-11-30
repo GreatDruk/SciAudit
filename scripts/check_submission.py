@@ -222,7 +222,7 @@ def _check_run(directory: Path, inputs_digest: str | None, bids: dict, schemas: 
         and bids
         and set(outcomes) <= set(bids)
     ):
-        _validate_run_outcomes(raws, outcomes, bids, schemas, report)
+        _validate_run_outcomes(raws, outcomes, bids, schemas, report, method)
     predictions_digest = digests.get("predictions")
     if not isinstance(method, str) or not isinstance(publication.get("inputs_sha256"), str):
         return None
@@ -253,7 +253,7 @@ def _check_outcome_streams(raws: dict[str, tuple[Record, ...]], report: Report) 
     return outcomes
 
 
-def _validate_run_outcomes(raws, outcomes, bids, schemas, report) -> None:
+def _validate_run_outcomes(raws, outcomes, bids, schemas, report, method) -> None:
     traces = {record.data.get("instance_id"): record for record in raws.get("trace", ())}
     validator = schemas.validator("prediction")
     for record in raws.get("predictions", ()):
@@ -263,7 +263,7 @@ def _validate_run_outcomes(raws, outcomes, bids, schemas, report) -> None:
             continue
         try:
             run_files.validate_outcome(
-                instance, record.data, trace.data, bids, validator, record.location, trace.location
+                instance, record.data, trace.data, bids, validator, record.location, trace.location, method=method
             )
         except run_files.RunError as exc:
             report.invalid.append(str(exc))

@@ -14,10 +14,11 @@ from typing import TextIO
 from src.approval import (APPROVALS, MANIFEST, ORIGINAL_INPUTS,
     ApprovalError, original_identities, read_approvals, read_manifest,
     verify_frozen_identity, verify_input)
+from src.agent import ANALYSIS_PROMPT, VERIFICATION_PROMPT, run_agent
 from src.baseline import BASELINE_PROMPT, run_baseline
 from src.llm import Completion, FakeClient, LLMClient, OpenAIClient
 from src.paper_loader import PaperInput, PaperLoader, bids_by_instance
-from src.retrieval import RetrievalConfig
+from src.retrieval import RetrievalConfig, Retriever
 from src.routing import (RoutingError, detect_synthetic, load_paper_roles,
     synthetic_roles)
 from src.run_config import Config, Method, build_identity, build_provenance
@@ -32,7 +33,12 @@ EXAMPLE_ANSWER = (
     '{"verdict":"warranted","predicted_eids":["b003"],"confidence":0.9,'
     '"issue_tags":[],"rationale_short":"Table 1 reports 82.0% for Method Z on Dataset A."}'
 )
-
+# Claim-independent search plan for offline CLI smoke runs.
+EXAMPLE_ANALYSIS = (
+    '{"methods":[],"datasets":[],"metrics":[],"numbers":[],"conditions":[],'
+    '"comparison_direction":"","scope":"","subclaims":[],"search_queries":[]}'
+)
+BASELINE_SOURCES = ("src/baseline.py", "src/retrieval.py", "src/retrieval_lexical.py", "src/retrieval_dense.py", "src/retrieval_structure.py", "src/prep/lexical.py")
 
 @dataclass(frozen=True)
 class RunPaths:
@@ -44,13 +50,10 @@ class RunPaths:
     sanitized_export: Path | None = None
     retry_interrupted: bool = False
 
-def run_synthetic_agent(example, completion, schemas):
-    return run_baseline(example, completion, schemas)
-
-
-BASELINE_SOURCES = ("src/baseline.py", "src/retrieval.py", "src/retrieval_lexical.py", "src/retrieval_dense.py", "src/retrieval_structure.py", "src/prep/lexical.py")
 METHODS = {"baseline": Method(run_baseline, BASELINE_SOURCES, {"baseline": BASELINE_PROMPT})}
-METHODS["agent"] = Method(run_synthetic_agent, (*BASELINE_SOURCES, "src/agent.py"), {"baseline": BASELINE_PROMPT})
+METHODS["agent"] = Method(run_agent, (*BASELINE_SOURCES, "src/agent.py"),
+    {"analysis": ANALYSIS_PROMPT, "verification": VERIFICATION_PROMPT})
+
 
 def build_client(config: Config, client: LLMClient | None = None) -> LLMClient:
     if client is not None:
@@ -58,7 +61,11 @@ def build_client(config: Config, client: LLMClient | None = None) -> LLMClient:
             raise RunError("backend", "unsupported_backend")
         return client
     if config.backend == "fake":
-        return FakeClient((EXAMPLE_ANSWER,))
+        return FakeClient(
+            (EXAMPLE_ANALYSIS, EXAMPLE_ANSWER)
+            if config.method == "agent"
+            else (EXAMPLE_ANSWER,)
+        )
     if config.base_url is None:
         raise RunError("backend", "unsupported_backend")
     if not config.provider_approved:
@@ -146,6 +153,9 @@ def run(config: Config, paths: RunPaths, *, client: LLMClient | None = None) -> 
         counter=config.context_counter(),
         framing_allowance_tokens=config.framing_allowance_tokens,
     )
+    if config.method == "agent":
+        method = replace(method, handler=partial(run_agent,
+            retriever=Retriever(config.retrieval), max_queries=config.agent_max_queries))
 
     inputs = paths.inputs.resolve()
     if paths.resume and not inputs.is_file():
@@ -271,6 +281,7 @@ def resolve_config(args: argparse.Namespace) -> Config:
     checks = {
         "max_tokens": lambda value: type(value) is int and value > 0,
         "context_budget_tokens": lambda value: type(value) is int and value > 0,
+        "agent_max_queries": lambda value: type(value) is int and value > 0,
         "seed": lambda value: value is None or type(value) is int,
         "temperature": lambda value: type(value) in (int, float) and 0 <= value <= 2,
         "base_url": lambda value: value is None
@@ -338,8 +349,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         parser.error(str(exc))
     try:
-        if args.method == "agent" and args.config is None:
-            raise RunError("method", "unsupported_method")
         if args.split == "control" and args.config is None and args.frozen_identity is None:
             raise RunError("split", "unsupported_split")
         if args.frozen_identity is not None:

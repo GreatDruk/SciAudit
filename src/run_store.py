@@ -123,7 +123,7 @@ class RunStore:
             instance = next(key for key in self.intents if key in interrupted)
             raise RunError(
                 self.checkpoint,
-                f"interrupted_call: {instance}, baseline, attempt {self.intents[instance]}; use --retry-interrupted",
+                f"interrupted_call: {instance}, {self.provenance['method']}, attempt {self.intents[instance]}; use --retry-interrupted",
             )
 
         self.guard(self.pending)
@@ -139,7 +139,7 @@ class RunStore:
         if row.get("event") == "intent":
             if (
                 row.keys() != {"event", "instance_id", "stage", "attempt"}
-                or row["stage"] != "baseline"
+                or row["stage"] != self.provenance["method"]
                 or type(row["attempt"]) is not int
                 or row["attempt"] != attempt + 1
             ):
@@ -150,7 +150,7 @@ class RunStore:
             row["event"] != "outcome" or type(row["attempt"]) is not int or row["attempt"] != attempt
         ):
             raise RunError(location, "invalid_checkpoint_outcome")
-        calls = validate_outcome(instance, row["result"], row["trace"], self.bids, self.validator, location)
+        calls = validate_outcome(instance, row["result"], row["trace"], self.bids, self.validator, location, method=self.provenance["method"])
         if bool(calls) != bool(attempt):
             raise RunError(location, "missing_call_intent")
         self.outcomes[instance] = row
@@ -166,7 +166,7 @@ class RunStore:
             {
                 "event": "intent",
                 "instance_id": instance,
-                "stage": "baseline",
+                "stage": self.provenance["method"],
                 "attempt": self.intents.get(instance, 0) + 1,
             }
         )

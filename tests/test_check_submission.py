@@ -181,6 +181,9 @@ def _write_robustness(base: Path, claims: list[dict]) -> None:
 def _finalize_runs(base: Path, claims: list[dict]) -> None:
     inputs = base / "data" / "submission" / "inputs.jsonl"
     for method, answer in (("baseline", BASELINE_ANSWER), ("agent", AGENT_ANSWER)):
+        script = [answer] * len(claims)
+        if method == "agent":
+            script = [runner.EXAMPLE_ANALYSIS, answer] * len(claims)
         paths = runner.RunPaths(
             inputs,
             base / f"{method}-predictions.jsonl",
@@ -191,9 +194,15 @@ def _finalize_runs(base: Path, claims: list[dict]) -> None:
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(runner, "ORIGINAL_INPUTS", (inputs,))
             code = runner.run(
-                runner.Config(method=method, split="development"),
+                runner.Config(
+                    method=method,
+                    split="development",
+                    retrieval=runner.RetrievalConfig(
+                        mode="bm25", metadata_weight=0, rerank=False
+                    ),
+                ),
                 paths,
-                client=FakeClient([answer] * len(claims)),
+                client=FakeClient(script),
             )
         assert code == 0, method
         raw_name = "llm_raw.jsonl" if method == "baseline" else "agent_raw.jsonl"
