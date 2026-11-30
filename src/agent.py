@@ -19,6 +19,12 @@ from .llm import (
 )
 from .paper_loader import Block, PaperInput
 from .retrieval import RetrievalConfig, Retriever
+from .self_check import (
+    assessment_stage,
+    comparison_stage,
+    keep_preliminary,
+    normalize_queries,
+)
 from .validation import (
     DataValidationError,
     JsonObject,
@@ -95,14 +101,11 @@ def _analysis_stage(
         validate_schema(_analysis_validator(max_queries), data, "analysis response")
     except DataValidationError:
         return StageFailure("schema_error", stage.trace)
-    queries = [" ".join(query.split()) for query in data["search_queries"]]
+    queries = normalize_queries(data["search_queries"], max_queries)
     blank = any(not value.strip() for name in _LIST_FIELDS for value in data[name])
-    if (
-        blank
-        or any(not query for query in queries)
-        or len({query.casefold() for query in queries}) != len(queries)
-    ):
+    if blank or queries is None:
         return StageFailure("schema_error", stage.trace)
+    data["search_queries"] = queries
     return stage
 
 
@@ -219,10 +222,13 @@ def run_agent(
     *,
     retriever: Retriever | None = None,
     max_queries: int = 4,
+    self_check: bool = True,
 ) -> RunOutcome:
-    """Run Claim Analysis, one retrieval stage and Verification for one Claim."""
+    """Run Claim Analysis, Retrieval, Verification and the optional Self-check."""
     if type(max_queries) is not int or max_queries < 1:
         raise ValueError("max_queries must be a positive integer")
+    if type(self_check) is not bool:
+        raise ValueError("self_check must be a boolean")
     instance_id = example.claim.instance_id
     analysis = _analysis_stage(example, completion, max_queries)
     if isinstance(analysis, StageFailure):
@@ -237,4 +243,29 @@ def run_agent(
     verification = _verification_stage(
         example, analysis.record.data, blocks, completion
     )
-    return _finish(instance_id, verification, (analysis, retrieval), schemas)
+    if isinstance(verification, StageFailure):
+        return _finish(instance_id, verification, (analysis, retrieval), schemas)
+    # The Self-check input contract requires a validated preliminary prediction.
+    outcome = _finish(instance_id, verification, (analysis, retrieval), schemas)
+    if not self_check or isinstance(outcome, FailureOutcome):
+        return outcome
+    prior = (analysis, retrieval, verification)
+    preliminary = verification.record.data
+    assessment = assessment_stage(example, blocks, completion, schemas)
+    if isinstance(assessment, StageFailure):
+        failure = keep_preliminary(assessment, preliminary)
+        return FailureOutcome(instance_id, failure, (*prior, failure))
+    comparison = comparison_stage(
+        example,
+        preliminary,
+        assessment.record.data,
+        blocks,
+        completion,
+        schemas,
+        max_queries,
+    )
+    if isinstance(comparison, StageFailure):
+        return FailureOutcome(
+            instance_id, comparison, (*prior, assessment, comparison)
+        )
+    return _finish(instance_id, comparison, (*prior, assessment), schemas)

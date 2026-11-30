@@ -274,7 +274,21 @@ def compare_identity(expected: dict, actual: dict, location, prefix="") -> None:
             raise RunError(location, f"resume_mismatch: {name}")
 
 
-STAGES = {"baseline", "analysis", "retrieval", "verification"}
+STAGES = {
+    "baseline",
+    "analysis",
+    "retrieval",
+    "verification",
+    "self_check_assessment",
+    "self_check_comparison",
+}
+AGENT_STAGES = (
+    "analysis",
+    "retrieval",
+    "verification",
+    "self_check_assessment",
+    "self_check_comparison",
+)
 REPAIRS = frozenset({"bom", "markdown_fence"})
 REASONS = {
     "client_error",
@@ -379,11 +393,12 @@ def safe_trace(trace, verified_bids):
     return safe
 
 
-def _shape(value, *, optional=(), **checks):
+def _shape(value, *, optional=(), optional_checks=(), **checks):
     return (
         isinstance(value, dict)
         and checks.keys() <= value.keys() <= checks.keys() | set(optional)
         and all(check(value[key]) for key, check in checks.items())
+        and all(check(value[key]) for key, check in optional_checks if key in value)
     )
 
 
@@ -431,7 +446,7 @@ def validate_outcome(instance, result, trace, bids, validator, location, trace_l
     expected = (
         ["baseline"]
         if method == "baseline"
-        else ["analysis", "retrieval", "verification"][: len(stages)]
+        else list(AGENT_STAGES[: len(stages)])
     )
     if names != expected:
         raise error
@@ -454,7 +469,16 @@ def validate_outcome(instance, result, trace, bids, validator, location, trace_l
         item = stage["trace"]
         if not _shape(
             item,
-            optional=("candidates", "timings"),
+            optional=(
+                "candidates",
+                "timings",
+                "preliminary",
+                "final",
+                "review_reason",
+                "decision",
+                "search_queries",
+                "diagnostics",
+            ),
             stage=lambda value, name=name: value == name,
             call_type=lambda value: value in {"main_call", "secondary_call"},
             context_bids=lambda values: _sequence(values, lambda bid: _member(bid, bids[instance])),
@@ -466,6 +490,31 @@ def validate_outcome(instance, result, trace, bids, validator, location, trace_l
             response=_optional(_response),
             request_settings=_optional(lambda value: isinstance(value, dict)),
             budget=_optional(lambda value: isinstance(value, dict)),
+            optional_checks=(
+                ("preliminary", lambda value: isinstance(value, dict)),
+                ("final", lambda value: isinstance(value, dict)),
+                (
+                    "review_reason",
+                    lambda value: isinstance(value, str) and bool(value.strip()),
+                ),
+                ("decision", lambda value: value in {"retain", "revise"}),
+                (
+                    "search_queries",
+                    lambda values: _sequence(
+                        values,
+                        lambda query: isinstance(query, str) and bool(query.strip()),
+                    ),
+                ),
+                (
+                    "diagnostics",
+                    lambda value: isinstance(value, dict)
+                    and all(
+                        isinstance(key, str)
+                        and _sequence(rows, lambda row: isinstance(row, str))
+                        for key, rows in value.items()
+                    ),
+                ),
+            ),
         ):
             raise error
         context = item["context_bids"]
@@ -485,7 +534,7 @@ def validate_outcome(instance, result, trace, bids, validator, location, trace_l
         if stage["reason"] != result["reason"]:
             raise error
         return calls
-    if expected[-1] not in {"baseline", "verification"}:
+    if expected[-1] not in {"baseline", "verification", "self_check_comparison"}:
         raise error
     context = stage["trace"]["context_bids"]
     try:

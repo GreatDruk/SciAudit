@@ -183,7 +183,21 @@ def _finalize_runs(base: Path, claims: list[dict]) -> None:
     for method, answer in (("baseline", BASELINE_ANSWER), ("agent", AGENT_ANSWER)):
         script = [answer] * len(claims)
         if method == "agent":
-            script = [runner.EXAMPLE_ANALYSIS, answer] * len(claims)
+            # 08 runs Self-check by default: analysis, verification, blind
+            # assessment and comparison for every claim.
+            assessment = json.dumps(
+                {
+                    **json.loads(answer),
+                    "rationale_short": "Independent check of the cited table row.",
+                }
+            )
+            comparison = json.dumps(
+                {
+                    "prediction": json.loads(answer),
+                    "review_reason": "Retained: the cited table row supports the claim.",
+                }
+            )
+            script = [runner.EXAMPLE_ANALYSIS, answer, assessment, comparison] * len(claims)
         paths = runner.RunPaths(
             inputs,
             base / f"{method}-predictions.jsonl",

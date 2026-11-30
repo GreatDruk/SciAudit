@@ -408,15 +408,20 @@ class _Stub(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         request = json.loads(body)
         type(self).requests.append(request)
-        analysis = request["messages"][0]["content"] == runner.ANALYSIS_PROMPT
+        scripted = {
+            runner.ANALYSIS_PROMPT: runner.EXAMPLE_ANALYSIS,
+            runner.ASSESSMENT_PROMPT: runner.EXAMPLE_ASSESSMENT,
+            runner.SELF_CHECK_PROMPT: runner.EXAMPLE_SELF_CHECK,
+        }
         payload = json.dumps(
             {
                 "choices": [
                     {
                         "message": {
-                            "content": runner.EXAMPLE_ANALYSIS
-                            if analysis
-                            else runner.EXAMPLE_ANSWER
+                            "content": scripted.get(
+                                request["messages"][0]["content"],
+                                runner.EXAMPLE_ANSWER,
+                            )
                         },
                         "finish_reason": "stop",
                     }
@@ -477,7 +482,8 @@ def test_real_config_wires_both_methods_through_loopback(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
-    assert len(_Stub.requests) == 3
+    # 08 runs Self-check by default: baseline makes one call, the agent four.
+    assert len(_Stub.requests) == 5
     assert all(request["model"] == "stub-model" for request in _Stub.requests)
 
 

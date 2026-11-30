@@ -24,6 +24,7 @@ from src.routing import (RoutingError, detect_synthetic, load_paper_roles,
 from src.run_config import Config, Method, build_identity, build_provenance
 from src.run_files import ROOT, RunError, check_run_path
 from src.run_store import check_run_paths, open_run
+from src.self_check import ASSESSMENT_PROMPT, SELF_CHECK_PROMPT
 from src.validation import DataValidationError, Schemas, parse_json_object
 
 EXAMPLE_INPUT = ROOT / "data/examples/inputs.jsonl"
@@ -32,6 +33,15 @@ EXAMPLE_PAPER = "data/examples/SYNTH_P01.json"
 EXAMPLE_ANSWER = (
     '{"verdict":"warranted","predicted_eids":["b003"],"confidence":0.9,'
     '"issue_tags":[],"rationale_short":"Table 1 reports 82.0% for Method Z on Dataset A."}'
+)
+# Independent Self-check assessment and comparison for offline CLI smoke runs.
+EXAMPLE_ASSESSMENT = (
+    '{"verdict":"warranted","predicted_eids":["b003"],"confidence":0.9,'
+    '"issue_tags":[],"rationale_short":"Table 1 reports 82.0% for Method Z on Dataset A."}'
+)
+EXAMPLE_SELF_CHECK = (
+    '{"prediction":' + EXAMPLE_ANSWER + ',"review_reason":'
+    '"Retained: the cited table row supports the claim."}'
 )
 # Claim-independent search plan for offline CLI smoke runs.
 EXAMPLE_ANALYSIS = (
@@ -51,8 +61,10 @@ class RunPaths:
     retry_interrupted: bool = False
 
 METHODS = {"baseline": Method(run_baseline, BASELINE_SOURCES, {"baseline": BASELINE_PROMPT})}
-METHODS["agent"] = Method(run_agent, (*BASELINE_SOURCES, "src/agent.py"),
-    {"analysis": ANALYSIS_PROMPT, "verification": VERIFICATION_PROMPT})
+METHODS["agent"] = Method(run_agent, (*BASELINE_SOURCES, "src/agent.py", "src/self_check.py"),
+    {"analysis": ANALYSIS_PROMPT, "verification": VERIFICATION_PROMPT,
+     "self_check_assessment": ASSESSMENT_PROMPT,
+     "self_check_comparison": SELF_CHECK_PROMPT})
 
 
 def build_client(config: Config, client: LLMClient | None = None) -> LLMClient:
@@ -61,11 +73,10 @@ def build_client(config: Config, client: LLMClient | None = None) -> LLMClient:
             raise RunError("backend", "unsupported_backend")
         return client
     if config.backend == "fake":
-        return FakeClient(
-            (EXAMPLE_ANALYSIS, EXAMPLE_ANSWER)
-            if config.method == "agent"
-            else (EXAMPLE_ANSWER,)
-        )
+        scripted = [EXAMPLE_ANALYSIS, EXAMPLE_ANSWER]
+        if config.method == "agent" and config.self_check:
+            scripted += [EXAMPLE_ASSESSMENT, EXAMPLE_SELF_CHECK]
+        return FakeClient(scripted if config.method == "agent" else (EXAMPLE_ANSWER,))
     if config.base_url is None:
         raise RunError("backend", "unsupported_backend")
     if not config.provider_approved:
@@ -155,7 +166,8 @@ def run(config: Config, paths: RunPaths, *, client: LLMClient | None = None) -> 
     )
     if config.method == "agent":
         method = replace(method, handler=partial(run_agent,
-            retriever=Retriever(config.retrieval), max_queries=config.agent_max_queries))
+            retriever=Retriever(config.retrieval), max_queries=config.agent_max_queries,
+            self_check=config.self_check))
 
     inputs = paths.inputs.resolve()
     if paths.resume and not inputs.is_file():
@@ -253,6 +265,7 @@ def resolve_config(args: argparse.Namespace) -> Config:
         "max_tokens",
         "context_budget_tokens",
         "seed",
+        "self_check",
         "manifest",
         "approvals",
     ):
@@ -282,6 +295,7 @@ def resolve_config(args: argparse.Namespace) -> Config:
         "max_tokens": lambda value: type(value) is int and value > 0,
         "context_budget_tokens": lambda value: type(value) is int and value > 0,
         "agent_max_queries": lambda value: type(value) is int and value > 0,
+        "self_check": lambda value: type(value) is bool,
         "seed": lambda value: value is None or type(value) is int,
         "temperature": lambda value: type(value) in (int, float) and 0 <= value <= 2,
         "base_url": lambda value: value is None
@@ -316,6 +330,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-tokens", type=int)
     parser.add_argument("--context-budget-tokens", type=int)
     parser.add_argument("--seed", type=int)
+    parser.add_argument(
+        "--no-self-check",
+        dest="self_check",
+        action="store_false",
+        default=None,
+        help="skip the Self-check stage and publish the Verification prediction",
+    )
     parser.add_argument("--split", choices=("synthetic", "development", "control", "all"))
     parser.add_argument("--retrieval", choices=("bm25", "dense", "hybrid"))
     parser.add_argument("--top-k", type=int)

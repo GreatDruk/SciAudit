@@ -72,6 +72,7 @@ def run(
     *,
     retriever: Retriever | None = None,
     max_queries: int = 4,
+    self_check: bool = False,
     **settings,
 ) -> tuple[PredictionOutcome | FailureOutcome, FakeClient]:
     client = FakeClient(answers)
@@ -86,6 +87,7 @@ def run(
             loader.schemas,
             retriever=retriever or bm25(),
             max_queries=max_queries,
+            self_check=self_check,
         ),
         client,
     )
@@ -488,6 +490,7 @@ def test_agent_cli_validates_scores_and_traces_two_calls(tmp_path) -> None:
         "--log-dir", str(paths.log_dir),
         "--retrieval", "bm25",
         "--top-k", "4",
+        "--no-self-check",
     )
     assert result.returncode == 0, result.stderr
     assert paths.predictions.read_bytes().count(b"\n") == 1
@@ -523,12 +526,23 @@ def test_agent_cli_validates_scores_and_traces_two_calls(tmp_path) -> None:
 
 
 def test_method_declaration_fingerprints_both_agent_prompts() -> None:
-    assert set(METHODS["agent"].prompts) == {"analysis", "verification"}
+    assert set(METHODS["agent"].prompts) == {
+        "analysis",
+        "verification",
+        "self_check_assessment",
+        "self_check_comparison",
+    }
     identity = runner.build_identity(
         Config(method="agent"), b"", method=METHODS["agent"]
     )
-    assert set(identity.algorithm.prompt_sha256) == {"analysis", "verification"}
+    assert set(identity.algorithm.prompt_sha256) == {
+        "analysis",
+        "verification",
+        "self_check_assessment",
+        "self_check_comparison",
+    }
     assert runner.Config(method="agent").agent_max_queries == 4
+    assert runner.Config(method="agent").self_check is True
 
 
 def test_journal_stages_are_bound_to_the_method(example, loader) -> None:
