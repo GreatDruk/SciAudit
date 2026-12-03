@@ -97,7 +97,8 @@ for candidate in result.candidates:
 
 ```bash
 python scripts/score.py --gold data/examples/final_annotations.jsonl --pred data/examples/agent_raw.jsonl --inputs data/examples/inputs.jsonl
-python scripts/score.py --gold data/submission/final_annotations.jsonl --pred data/submission/agent_raw.jsonl
+python scripts/score.py --gold data/submission/final_annotations.jsonl --pred data/submission/llm_raw.jsonl --inputs data/submission/inputs.jsonl --failures data/submission/llm_raw.failures.jsonl
+python scripts/score.py --gold data/submission/final_annotations.jsonl --pred data/submission/agent_raw.jsonl --inputs data/submission/inputs.jsonl --failures data/submission/agent_raw.failures.jsonl
 ```
 
 `score.py` выводит JSON с числителем, знаменателем и значением каждой метрики. Gold должен содержать независимо проверенные записи `final` со статусом `agreed` или `resolved`. С `--inputs` проверяются ссылки `bid`, добавляется статистика по статьям и перечисляются входы без gold. Для обеих версий обязательно передавать одинаковый набор gold при сравнении методов.
@@ -169,29 +170,38 @@ python scripts/annotate.py merge --output outputs/manual.jsonl outputs/student_0
 
 ## Команды запуска
 
+Установите зависимости и проверьте входные данные. Для свежего клона сначала выполните подготовку D-GARA по инструкции ниже.
+
 ```bash
 python -m pip install -r requirements.txt
-python run.py --method baseline --input data/submission/inputs.jsonl --output data/submission/llm_raw.jsonl
-python run.py --method agent --input data/submission/inputs.jsonl --output data/submission/agent_raw.jsonl
+python scripts/validate.py --kind input --path data/submission/inputs.jsonl
+python scripts/validate.py --kind paper --path data/examples/SYNTH_P01.json
+python scripts/validate.py --kind prediction --path data/submission/agent_raw.jsonl --inputs data/submission/inputs.jsonl
 python scripts/check_submission.py --data-dir data/submission
 ```
 
-Для реального запуска добавьте `--config` с согласованными моделью и провайдером. До запуска завершите независимую ручную разметку выбранных claims и проверьте согласованную конфигурацию на синтетическом примере через выбранного провайдера. Для нового прогона указывайте свободный путь вывода. Команды с рабочими путями из задания приведены ниже. После прогона перенесите выбранные результаты в комплект для сдачи.
+Команда проверки читает готовый комплект. Для нового запуска укажите свободный путь в `outputs/`. Файлы `data/submission/*_raw.jsonl` содержат сохранённые результаты. После проверки нового прогона его выбранные ответы и отдельные отказы переносят в комплект для сдачи.
+
+### Основные прогоны
+
+В `logs/submission/` находятся каталоги `baseline-<fingerprint>` и `agent-<fingerprint>`. В каждом `run.json` сохраняет версию кода, хеши промптов, исходные и эффективные настройки, число вызовов и контрольные суммы артефактов. `config.json` можно передать в CLI, а `trace.jsonl` содержит очищенную трассу этапов, контекста и рангов кандидатов. У агента `decisions.jsonl` дополнительно показывает промежуточные вердикты, evidence и решение self-check. Изменение вердикта и три технических отказа снабжены краткими пояснениями.
+
+Baseline вернул 24 валидных ответа. Агент вернул 21 ответ и три технических отказа. Их ID и коды зафиксированы в `data/submission/agent_raw.failures.jsonl`. Проверка сверяет predictions, отказы и опубликованные трассы с контрольными суммами финальных прогонов. Человеческие исправления ожидаются для каждого валидного ответа.
+
+Для повторного онлайн-запуска с согласованным доступом к данным и провайдеру укажите в `baseline_run` и `agent_run` пути к соответствующим каталогам в `logs/submission/`. Конфигурации выбирают весь набор (`split=all`), а `--frozen-identity` сверяет модель, алгоритм и корпус с выбранным прогоном.
 
 ```bash
-python run.py --method baseline --input data/submission/inputs.jsonl --output outputs/llm_raw.jsonl
-python run.py --method agent --input data/submission/inputs.jsonl --output outputs/agent_raw.jsonl
+python run.py --method baseline --config "$baseline_run/config.json" --frozen-identity "$baseline_run/run.json" --input data/submission/inputs.jsonl --output outputs/llm_raw.jsonl
+python run.py --method agent --config "$agent_run/config.json" --frozen-identity "$agent_run/run.json" --input data/submission/inputs.jsonl --output outputs/agent_raw.jsonl
 ```
 
-По умолчанию для учебного примера выбирается synthetic, для рабочего набора — development. Явно укажите `--split synthetic` для `data/examples/inputs.jsonl` или `--split development` для настройки на рабочих статьях без MELON. После согласования контрольного прогона используйте `--split control` для одной контрольной статьи или `--split all` для полного набора. Оба режима требуют совпадающую зафиксированную конфигурацию через `--frozen-identity` или поле `frozen_identity` в JSON-конфиге. Проверяются отпечаток алгоритма, хеш `papers.lock` и модель.
+Для тестового примера используйте `--split synthetic`, для разработки без MELON - `--split development`. Режимы `control` и `all` требуют зафиксированную конфигурацию. У агента `--no-self-check` останавливает работу после Verification, а `--no-iterative-retrieval` отключает уточняющий поиск и сохраняет Self-check.
 
-У агента `--no-self-check` завершает работу после Verification. Флаг `--no-iterative-retrieval` сохраняет Self-check и отключает уточняющий поиск.
+Каждый запуск сохраняет predictions, отдельный `*.failures.jsonl`, `run.json` и `trace.jsonl`. При технических отказах команда возвращает код 1. Для оценки передайте файл отказов в `score.py --failures`. Возобновление требует исходных параметров, `--resume` и точной директории из строки `Logs:` через `--log-dir`. Уже записанные исходы проверяются и пропускаются. Для прерванного вызова без сохранённого результата дополнительно используйте `--retry-interrupted`.
 
-Завершённый запуск сохраняет predictions, отдельный `*.failures.jsonl`, `run.json` и `trace.jsonl`. Если есть технические отказы, команда возвращает код 1. Для оценки передайте файл отказов в `score.py --failures`. Для возобновления повторите исходные параметры с `--resume` и укажите в `--log-dir` точную директорию из строки `Logs:`. CLI сверяет параметры и данные запуска, затем пропускает сохранённые predictions и отказы. Если вызов был начат, но его результат не был записан, для продолжения нужен `--retry-interrupted` вместе с `--resume`. Повторный вызов может быть оплачен повторно.
+`--workers N` задаёт число одновременно обрабатываемых claims. По умолчанию N равно 1. Флаг CLI имеет приоритет над ключом `workers` в JSON и может меняться при возобновлении.
 
-`--workers N` обрабатывает до N утверждений одновременно в Baseline и Agent. По умолчанию N равно 1. Ключ `"workers"` в JSON задаёт то же значение, а флаг CLI имеет приоритет. При `--resume` N можно изменить. Прогресс выводится в stderr, итоговые записи сохраняются в порядке входных данных.
-
-`check_submission.py` проверяет комплектность материалов и сверяет raw-ответы с артефактами завершённых запусков. Если логи лежат вне стандартного `logs/runs`, передайте `--runs-dir` с родительской папкой директорий, напечатанных после `Logs:`.
+`check_submission.py` по умолчанию проверяет `logs/submission/`. Для полных локальных трасс укажите `--runs-dir` с родительским каталогом завершённых запусков.
 
 ## Сквозная проверка на синтетическом примере
 
@@ -236,8 +246,8 @@ python scripts/make_format_variant.py --paper data/papers/d_gara.json --out data
 [Конфигурация эксперимента](data/robustness/agent_config.json) сохраняет параметры обоих прогонов. Если доступ к данным и провайдеру разрешён, эксперимент можно повторить двумя командами.
 
 ```bash
-python run.py --config data/robustness/agent_config.json --input data/robustness/originals.jsonl --output outputs/robustness-original.jsonl
-python run.py --config data/robustness/agent_config.json --input data/robustness/inputs.jsonl --output outputs/robustness-variant.jsonl
+python run.py --method agent --config data/robustness/agent_config.json --input data/robustness/originals.jsonl --output outputs/robustness-original.jsonl
+python run.py --method agent --config data/robustness/agent_config.json --input data/robustness/inputs.jsonl --output outputs/robustness-variant.jsonl
 ```
 
 Для пересчёта по полным локальным прогонам подставьте в `original_run` и `variant_run` директории с их `run.json`. Скрипт выбирает нужные записи из общего эталона по manifest. При нескольких повторах передайте по одному флагу каждого вида на повтор в одинаковом порядке, с новыми путями вывода для каждого запуска.
