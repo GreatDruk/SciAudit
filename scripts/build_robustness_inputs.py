@@ -168,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         originals = resolve_original_papers(rows, used, loader)
         format_papers = {
             paper_id: FormatPaper(
-                path=str(format_paths[paper_id]),
+                path=format_paths[paper_id].as_posix(),
                 paper=load_paper_data(loader, _resolve(root, format_paths[paper_id])),
             )
             for paper_id in sorted(used)
