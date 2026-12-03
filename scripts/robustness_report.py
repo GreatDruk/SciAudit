@@ -43,7 +43,7 @@ from src.approval import (  # noqa: E402
     read_approvals,
     read_manifest,
 )
-from src.routing import PAPER_SOURCES  # noqa: E402
+from src.evaluation import validate_final_gold  # noqa: E402
 from src.robustness import write_json  # noqa: E402
 from src.robustness_report import (  # noqa: E402
     RunOutcomes,
@@ -51,7 +51,8 @@ from src.robustness_report import (  # noqa: E402
     read_run,
     trust_root_digests,
 )
-from src.validation import DataValidationError, Schemas  # noqa: E402
+from src.routing import PAPER_SOURCES  # noqa: E402
+from src.validation import DataValidationError, Schemas, validate_instance_ids  # noqa: E402
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -180,7 +181,14 @@ def main(argv: list[str] | None = None) -> int:
         approvals = read_approvals(approvals_path)
         schemas = Schemas(ROOT / "schemas")
         gold_path = resolve(args.gold)
-        gold = schemas.read("annotation", gold_path)
+        gold_records = schemas.read("annotation", gold_path)
+        validate_final_gold(gold_records)
+        validate_instance_ids(gold_records)
+        for record in gold_records:
+            if record.data["instance_id"] not in originals:
+                raise DataValidationError(f"{record.location}: unknown original instance_id")
+        source_ids = {row["source_instance_id"] for row in manifest.values()}
+        gold = tuple(record for record in gold_records if record.data["instance_id"] in source_ids)
         roots = trust_root_digests(
             {
                 "originals": ORIGINAL_INPUTS,

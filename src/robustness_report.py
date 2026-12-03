@@ -150,6 +150,26 @@ def trust_root_digests(files: Mapping[str, Sequence[Path]]) -> Json:
     return {kind: dict(map(recorded, paths)) for kind, paths in files.items()}
 
 
+def _same_trust_roots(
+    recorded: object, expected: Mapping[str, Mapping[str, str | None]],
+) -> bool:
+    if not isinstance(recorded, dict) or recorded.keys() != expected.keys():
+        return False
+
+    def portable_paths(entries: Mapping[str, str | None]) -> dict[str, str | None]:
+        return {name.replace("\\", "/"): digest for name, digest in entries.items()}
+
+    # Archived runs use the separator of the host that recorded them.
+    for kind, entries in expected.items():
+        run_entries = recorded[kind]
+        if not isinstance(run_entries, dict) or len(run_entries) != len(entries):
+            return False
+        normalized = portable_paths(run_entries)
+        if len(normalized) != len(entries) or normalized != portable_paths(entries):
+            return False
+    return True
+
+
 def jaccard(left: Collection[str], right: Collection[str]) -> float:
     """Set similarity of two evidence sets; two empty sets score 1.0."""
     union = set(left) | set(right)
@@ -295,7 +315,7 @@ def read_run(
     if _selected_papers(examples) != list(identity["selected_papers"]):
         raise ReportError(location, "selected_papers_mismatch")
     expected_roots = {} if split == "synthetic" else dict(trust_roots)
-    if run["trust_roots"] != expected_roots:
+    if not _same_trust_roots(run["trust_roots"], expected_roots):
         raise ReportError(location, "trust_roots_mismatch")
     return RunOutcomes(str(directory), run, indexed, failures, bids)
 

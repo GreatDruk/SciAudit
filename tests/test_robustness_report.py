@@ -1021,6 +1021,50 @@ def test_cli_rejects_byte_identical_trust_files_under_another_root(project: dict
     assert not (copied_root / "report.json").exists()
 
 
+def test_report_cli_selects_gold_for_the_manifest_and_accepts_portable_run_paths(
+    project: dict, monkeypatch, capsys,
+) -> None:
+    from scripts import robustness_report as cli
+
+    trusted = project["inputs_path"]
+    rows = [record.data for record in read_records(trusted, jsonl=True)]
+    subset = project["root"] / "selected.jsonl"
+    _write_jsonl(subset, rows)
+    _write_jsonl(trusted, [*rows, {**rows[0], "instance_id": "c03"}])
+    project["originals"] = original_identities((trusted,))
+    monkeypatch.setattr(cli, "ORIGINAL_INPUTS", (trusted,))
+    gold_path = project["gold_path"]
+    gold = [record.data for record in read_records(gold_path, jsonl=True)]
+    _write_jsonl(gold_path, [*gold, {**gold[0], "instance_id": "c03"}])
+
+    original = _write_run(project, "orig", subset, [])
+    variant = _write_run(project, "var", project["variants_path"], _variant_rows())
+    for directory in (original, variant):
+        path = directory / "run.json"
+        run = json.loads(path.read_text(encoding="utf-8"))
+        run["trust_roots"] = {
+            category: {
+                (name.replace('\\', "/") if '\\' in name else name.replace("/", '\\')): digest
+                for name, digest in entries.items()
+            }
+            for category, entries in run["trust_roots"].items()
+        }
+        path.write_text(json.dumps(run) + "\n", encoding="utf-8")
+
+    assert cli.main([
+        "--root", str(project["root"]),
+        "--manifest", "robustness/manifest.jsonl",
+        "--approvals", "robustness/approvals.jsonl",
+        "--gold", str(gold_path),
+        "--original-run", str(original),
+        "--variant-run", str(variant),
+        "--out", "selected-report.json",
+    ]) == 0, capsys.readouterr().err
+    result = read_json(project["root"] / "selected-report.json")
+    assert result["gold"] == {"n_records": 2, "missing_sources": []}
+    assert result["gold_sha256"] == sha256(gold_path.read_bytes()).hexdigest()
+
+
 def test_read_run_requires_trust_roots_and_report_records_gold_digest(project: dict) -> None:
     directory = _write_run(
         project, "orig-1", project["inputs_path"],
