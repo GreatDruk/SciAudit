@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in {None, ""}:
     sys.path.insert(0, str(ROOT))
 
-from src import routing, run_files  # noqa: E402
+from src import routing, run_files, submission_logs  # noqa: E402
 from src.approval import (  # noqa: E402
     ApprovalError,
     original_identities,
@@ -54,6 +54,7 @@ SUBMISSION_FILES = (
     ("final_annotations.jsonl", "annotation", "final"),
 )
 RAW_METHODS = {"llm_raw.jsonl": "baseline", "agent_raw.jsonl": "agent"}
+CORRECTED_RAW_FILES = {"llm_corrected.jsonl": "llm_raw.jsonl", "agent_corrected.jsonl": "agent_raw.jsonl"}
 SOURCE_SCHEMA = {
     "type": "object",
     "required": ["paper_id", "title", "source", "authors", "year"],
@@ -103,7 +104,8 @@ class FinalizedRun:
     directory: Path
     method: str
     inputs_sha256: str
-    predictions_sha256: str | None
+    predictions_sha256: str
+    failures: dict[str, str]
 
 
 def read_unique(path: Path, validator: Draft202012Validator, key: str, report: Report) -> dict[str, dict]:
@@ -130,7 +132,10 @@ def read_unique(path: Path, validator: Draft202012Validator, key: str, report: R
     return seen
 
 
-def check_runs(runs_dir: Path, inputs_digest: str | None, bids: dict, schemas: Schemas, report: Report) -> list[FinalizedRun]:
+def check_runs(
+    runs_dir: Path, inputs_digest: str | None, bids: dict, schemas: Schemas, report: Report,
+    *, data_dir: Path | None = None,
+) -> list[FinalizedRun]:
     """Verify every finalized run and return those whose artifacts all matched."""
     runs: list[FinalizedRun] = []
     directories: list[Path] = []
@@ -145,53 +150,137 @@ def check_runs(runs_dir: Path, inputs_digest: str | None, bids: dict, schemas: S
     else:
         report.missing.append(f"{runs_dir}: missing runs directory")
     for directory in directories:
-        run = _check_run(directory, inputs_digest, bids, schemas, report)
+        run = _check_run(directory, inputs_digest, bids, schemas, report, data_dir)
         if run is not None:
             runs.append(run)
     return runs
 
 
-def _check_run(directory: Path, inputs_digest: str | None, bids: dict, schemas: Schemas, report: Report) -> FinalizedRun | None:
+def _check_run(
+    directory: Path, inputs_digest: str | None, bids: dict, schemas: Schemas, report: Report,
+    data_dir: Path | None,
+) -> FinalizedRun | None:
     manifest_path = directory / "run.json"
     try:
-        manifest = run_files.read_manifest(lambda path: path.read_bytes(), manifest_path)
-    except run_files.RunError as exc:
-        report.invalid.append(str(exc))
-        return None
-    except OSError as exc:
-        report.invalid.append(f"{manifest_path}: cannot read run manifest: {exc}")
-        return None
-    try:
+        manifest = run_files.read_manifest(Path.read_bytes, manifest_path)
         settings = run_files.outcome_settings(manifest, manifest_path)
-    except run_files.RunError as exc:
+    except (OSError, run_files.RunError) as exc:
         report.invalid.append(str(exc))
         return None
+
     publication = manifest.get("publication")
     if not isinstance(publication, dict) or not isinstance(publication.get("sha256"), dict):
         report.invalid.append(f"{manifest_path}: invalid publication record")
         return None
-    method = manifest.get("method")
-    if publication.get("method") != method:
-        report.invalid.append(
-            f"{manifest_path}: publication method {publication.get('method')!r} does not match the run method {method!r}"
-        )
-    expected_fingerprint = run_files.fingerprint(
-        {"run_fingerprint": manifest.get("run_fingerprint"), "publication": publication}
-    )
-    if manifest.get("final_fingerprint") != expected_fingerprint:
-        report.invalid.append(f"{manifest_path}: final_fingerprint does not match the publication record")
-    identity = manifest.get("identity")
-    if not isinstance(identity, dict) or identity.get("inputs_sha256") != publication.get("inputs_sha256"):
-        report.invalid.append(f"{manifest_path}: publication input identity does not match the run identity")
+    input_identity = publication.get("inputs_sha256")
+    if (
+        publication.get("method") != manifest["method"]
+        or not isinstance(input_identity, str)
+        or not re.fullmatch(r"[a-f0-9]{64}", input_identity)
+        or input_identity != manifest["identity"].get("inputs_sha256")
+        or manifest.get("final_fingerprint") != run_files.final_fingerprint(manifest, publication)
+    ):
+        report.invalid.append(f"{manifest_path}: publication does not match the run identity")
+        return None
+
+    exported = "submission_export" in manifest
+    try:
+        if exported:
+            if data_dir is None or publication["inputs_sha256"] != inputs_digest or not bids:
+                raise run_files.RunError(manifest_path, "submission_export_input_mismatch")
+            streams, hashes = _public_artifacts(directory, data_dir, manifest)
+        else:
+            streams = {
+                "predictions": manifest.get("output"),
+                "failures": manifest.get("failures"),
+                "trace": directory / "trace.jsonl",
+            }
+            if manifest.get("sanitized_export") is not None:
+                streams["sanitized_export"] = manifest["sanitized_export"]
+            hashes = publication["sha256"]
+    except run_files.RunError as exc:
+        report.invalid.append(str(exc))
+        return None
+
+    issues_before = _issue_count(report)
+    raws = _read_run_artifacts(directory, streams, hashes, report)
+    outcomes = _check_outcome_streams(raws, report)
+    if _issue_count(report) != issues_before:
+        return None
+    records = {record.data["instance_id"]: record for kind in ("predictions", "failures") for record in raws[kind]}
+    try:
+        traces = submission_logs.index_records(raws["trace"], outcomes, streams["trace"])
+        validator = schemas.validator("prediction")
+        for record in raws["predictions"]:
+            validate_schema(validator, record.data, record.location)
+        if publication["inputs_sha256"] == inputs_digest and bids:
+            if set(outcomes) != set(bids):
+                raise run_files.RunError(manifest_path, "incomplete_or_unknown_run_outcomes")
+            if exported:
+                config = dict(manifest["config"])
+                config.pop("context_counter_method", None)
+                config["workers"] = manifest.get("workers")
+                if len(raws["config"]) != 1 or raws["config"][0].data != config:
+                    raise run_files.RunError(streams["config"], "submission_export_config_mismatch")
+                decisions = (
+                    submission_logs.index_records(raws["decisions"], outcomes, streams["decisions"])
+                    if "decisions" in streams else {}
+                )
+                content_calls = 0
+                for instance, trace in traces.items():
+                    stages = submission_logs.validate_trace(trace, records[instance], bids, settings)
+                    content_calls += sum(stage["content_calls"] for stage in stages.values())
+                    if decisions:
+                        submission_logs.validate_decisions(decisions[instance], records[instance], stages)
+                if manifest.get("content_calls") != content_calls:
+                    raise run_files.RunError(manifest_path, "submission_export_call_count_mismatch")
+            else:
+                for instance, record in records.items():
+                    trace = traces[instance]
+                    run_files.validate_outcome(
+                        instance, record.data, trace.data, bids, validator,
+                        record.location, trace.location, settings=settings,
+                    )
+        if manifest.get("written") != len(raws["predictions"]) or manifest.get("failed") != len(raws["failures"]):
+            raise run_files.RunError(manifest_path, "run_outcome_count_mismatch")
+    except (DataValidationError, run_files.RunError) as exc:
+        report.invalid.append(str(exc))
+        return None
+
+    failures = {record.data["instance_id"]: record.data["reason"] for record in raws["failures"]}
+    return FinalizedRun(directory, manifest["method"], publication["inputs_sha256"], hashes["predictions"], failures)
+
+
+def _public_artifacts(directory: Path, data_dir: Path, manifest: dict) -> tuple[dict, dict]:
+    """Resolve the public package without using machine-specific archived paths."""
+    export = manifest["submission_export"]
+    method = manifest["method"]
+    required = {"version", "config_sha256"}
+    if method == "agent":
+        required.add("decisions_sha256")
+    if (
+        not isinstance(export, dict) or export.keys() != required or type(export["version"]) is not int
+        or export["version"] != 1 or directory.name != f"{method}-{manifest['run_fingerprint']}"
+    ):
+        raise run_files.RunError(directory / "run.json", "invalid_submission_export")
+    name = next(name for name, run_method in RAW_METHODS.items() if run_method == method)
     streams = {
-        "predictions": manifest.get("output"),
-        "failures": manifest.get("failures"),
+        "predictions": data_dir / name,
+        "failures": (data_dir / name).with_suffix(".failures.jsonl"),
         "trace": directory / "trace.jsonl",
+        "config": directory / "config.json",
     }
-    if manifest.get("sanitized_export") is not None:
-        streams["sanitized_export"] = manifest["sanitized_export"]
-    raws: dict[str, tuple[Record, ...]] = {}
-    digests: dict[str, str] = {}
+    hashes = dict(manifest["publication"]["sha256"])
+    hashes["trace"] = hashes.get("sanitized_export")
+    hashes["config"] = export["config_sha256"]
+    if method == "agent":
+        streams["decisions"] = directory / "decisions.jsonl"
+        hashes["decisions"] = export["decisions_sha256"]
+    return streams, hashes
+
+
+def _read_run_artifacts(directory: Path, streams: dict, hashes: dict, report: Report) -> dict:
+    raws = {}
     for kind, path in streams.items():
         path = Path(path) if isinstance(path, str) else path
         if not isinstance(path, Path) or not path.is_file():
@@ -199,48 +288,19 @@ def _check_run(directory: Path, inputs_digest: str | None, bids: dict, schemas: 
             continue
         try:
             raw = path.read_bytes()
+            if hashes.get(kind) != sha256(raw).hexdigest():
+                report.invalid.append(f"{path}: {kind} bytes do not match the finalized digest")
+                continue
+            raws[kind] = run_files.parse_lines(raw, path, "invalid_run_artifact", require_lf=True)
         except OSError as exc:
             report.invalid.append(f"{path}: cannot read {kind} artifact: {exc}")
-            continue
-        digest = sha256(raw).hexdigest()
-        digests[kind] = digest
-        if publication["sha256"].get(kind) != digest:
-            report.invalid.append(f"{path}: {kind} bytes do not match the finalized digest")
-        try:
-            raws[kind] = run_files.parse_lines(raw, path, "invalid_run_artifact", require_lf=True)
         except run_files.RunError as exc:
             report.invalid.append(str(exc))
-    outcomes = _check_outcome_streams(raws, report)
-    for record in raws.get("predictions", ()):
-        try:
-            validate_schema(schemas.validator("prediction"), record.data, record.location)
-        except DataValidationError as exc:
-            report.invalid.append(str(exc))
-    if "trace" in raws:
-        traced = set()
-        for record in raws["trace"]:
-            instance = record.data.get("instance_id")
-            if not isinstance(instance, str) or instance not in outcomes or instance in traced:
-                report.invalid.append(f"{record.location}: unexpected or duplicate trace row")
-                continue
-            traced.add(instance)
-        for instance in outcomes:
-            if instance not in traced:
-                report.incomplete.append(f"{streams['trace']}: no trace row for {instance!r}")
-    if (
-        inputs_digest is not None
-        and publication.get("inputs_sha256") == inputs_digest
-        and bids
-        and set(outcomes) <= set(bids)
-    ):
-        invalid_before = len(report.invalid)
-        _validate_run_outcomes(raws, bids, schemas, report, settings)
-        if len(report.invalid) != invalid_before:
-            return None
-    predictions_digest = digests.get("predictions")
-    if not isinstance(method, str) or not isinstance(publication.get("inputs_sha256"), str):
-        return None
-    return FinalizedRun(directory, method, publication["inputs_sha256"], predictions_digest)
+    return raws
+
+
+def _issue_count(report: Report) -> int:
+    return len(report.invalid) + len(report.missing) + len(report.incomplete)
 
 
 def _check_outcome_streams(raws: dict[str, tuple[Record, ...]], report: Report) -> dict[str, str]:
@@ -267,29 +327,11 @@ def _check_outcome_streams(raws: dict[str, tuple[Record, ...]], report: Report) 
     return outcomes
 
 
-def _validate_run_outcomes(raws, bids, schemas, report, settings) -> None:
-    traces = {
-        record.data["instance_id"]: record for record in raws.get("trace", ())
-        if isinstance(record.data.get("instance_id"), str)
-    }
-    validator = schemas.validator("prediction")
-    for kind in ("predictions", "failures"):
-        for record in raws.get(kind, ()):
-            instance = record.data.get("instance_id")
-            if not isinstance(instance, str) or instance not in bids or instance not in traces:
-                continue
-            trace = traces[instance]
-            try:
-                run_files.validate_outcome(
-                    instance, record.data, trace.data, bids, validator,
-                    record.location, trace.location, settings=settings,
-                )
-            except run_files.RunError as exc:
-                report.invalid.append(str(exc))
-
-
-def check_raw_links(data_dir: Path, runs: list[FinalizedRun], inputs_digest: str | None, report: Report) -> None:
+def check_raw_links(
+    data_dir: Path, runs: list[FinalizedRun], inputs_digest: str | None, report: Report,
+) -> dict[str, set[str]]:
     raws = {}
+    verified_failures = {}
     for name in RAW_METHODS:
         path = data_dir / name
         if path.is_file():
@@ -299,20 +341,37 @@ def check_raw_links(data_dir: Path, runs: list[FinalizedRun], inputs_digest: str
             f"{data_dir / 'llm_raw.jsonl'} and {data_dir / 'agent_raw.jsonl'}: identical bytes; "
             "baseline and agent diagnostics must be distinct"
         )
-    for name, method in RAW_METHODS.items():
-        if name not in raws:
-            continue
-        digest = raws[name]
-        if not any(
-            run.method == method
-            and run.inputs_sha256 == inputs_digest
-            and run.predictions_sha256 == digest
-            for run in runs
-        ):
+    for name, digest in raws.items():
+        method = RAW_METHODS[name]
+        failure_path = (data_dir / name).with_suffix(".failures.jsonl")
+        records = ()
+        if failure_path.is_file():
+            try:
+                records = read_records(failure_path, jsonl=True)
+            except DataValidationError as exc:
+                report.invalid.append(str(exc))
+                continue
+            issues_before = _issue_count(report)
+            _check_outcome_streams({"failures": records}, report)
+            if _issue_count(report) != issues_before:
+                continue
+        failures = {record.data["instance_id"]: record.data["reason"] for record in records}
+        matching_runs = [
+            run for run in runs
+            if run.method == method and run.inputs_sha256 == inputs_digest and run.predictions_sha256 == digest
+        ]
+        if not matching_runs:
             report.invalid.append(
                 f"{data_dir / name}: no finalized {method} run with this input identity "
                 f"published these bytes (sha256 {digest})"
             )
+        elif not any(run.failures == failures for run in matching_runs):
+            report.invalid.append(f"{failure_path}: failures do not match the finalized {method} run")
+        else:
+            verified_failures[name] = set(failures)
+            if failure_path.is_file():
+                report.summary.append(f"{failure_path.name}: {len(failures)} verified technical failure(s)")
+    return verified_failures
 
 
 def check_deliverables(data_dir: Path, report: Report) -> None:
@@ -481,10 +540,10 @@ def check_submission(data_dir: Path, runs_dir: Path, root: Path = ROOT) -> Repor
             )
     if inputs_path.is_file() and not examples:
         report.say("incomplete", f"{inputs_path}: no claims")
-    parsed = _read_submission_files(data_dir, schemas, bids, report)
+    runs = check_runs(runs_dir, inputs_digest, bids, schemas, report, data_dir=data_dir)
+    failures = check_raw_links(data_dir, runs, inputs_digest, report)
+    parsed = _read_submission_files(data_dir, schemas, bids, failures, report)
     _check_workflow(parsed, report)
-    runs = check_runs(runs_dir, inputs_digest, bids, schemas, report)
-    check_raw_links(data_dir, runs, inputs_digest, report)
     check_deliverables(data_dir, report)
     check_robustness(
         data_dir, root, schemas, loader, {example.claim.instance_id for example in examples}, report
@@ -492,10 +551,14 @@ def check_submission(data_dir: Path, runs_dir: Path, root: Path = ROOT) -> Repor
     return report
 
 
-def _read_submission_files(data_dir: Path, schemas: Schemas, bids: dict, report: Report) -> dict[str, tuple[Record, ...]]:
+def _read_submission_files(
+    data_dir: Path, schemas: Schemas, bids: dict,
+    failures: dict[str, set[str]], report: Report,
+) -> dict[str, tuple[Record, ...]]:
     parsed: dict[str, tuple[Record, ...]] = {}
-    expected = set(bids)
     for name, kind, method in SUBMISSION_FILES:
+        failed = failures.get(CORRECTED_RAW_FILES.get(name, name), set())
+        expected = bids.keys() - failed
         path = data_dir / name
         if not path.is_file():
             report.missing.append(f"{path}: missing required file")
@@ -524,6 +587,8 @@ def _read_submission_files(data_dir: Path, schemas: Schemas, bids: dict, report:
             except DataValidationError as exc:
                 report.invalid.append(str(exc))
         observed = {record.data["instance_id"] for record in records}
+        if conflict := sorted(observed & failed):
+            report.invalid.append(f"{path}: records overlap technical failures: {', '.join(conflict)}")
         report.summary.append(f"{name}: {len(observed)}/{len(expected)} expected record(s)")
         missing = sorted(expected - observed)
         if missing:
@@ -587,11 +652,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--runs-dir",
         type=Path,
-        default=ROOT / "logs/runs",
-        help="directory holding finalized run folders (temporary sanitized logs path)",
+        help="directory holding finalized or public run folders (defaults to the submitted logs if present)",
     )
     args = parser.parse_args(argv)
-    report = check_submission(args.data_dir, args.runs_dir)
+    public_runs = args.data_dir.resolve().parent.parent / "logs" / "submission"
+    runs_dir = args.runs_dir or (public_runs if public_runs.is_dir() else ROOT / "logs/runs")
+    report = check_submission(args.data_dir, runs_dir)
     for line in report.summary:
         print(line)
     for category, title in (("missing", "Missing"), ("invalid", "Invalid"), ("incomplete", "Incomplete")):

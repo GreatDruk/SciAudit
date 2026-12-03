@@ -11,7 +11,7 @@ import pytest
 
 import run as runner
 from src.llm import FakeClient
-from src.run_files import fingerprint
+from src.run_files import final_fingerprint, fingerprint, json_lines
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_submission.py"
@@ -178,7 +178,7 @@ def _write_robustness(base: Path, claims: list[dict]) -> None:
     _write_jsonl(directory / "predictions.jsonl", predictions)
 
 
-def _finalize_runs(base: Path, claims: list[dict]) -> None:
+def _finalize_runs(base: Path, claims: list[dict], *, agent_failure: bool = False) -> None:
     inputs = base / "data" / "submission" / "inputs.jsonl"
     for method, answer in (("baseline", BASELINE_ANSWER), ("agent", AGENT_ANSWER)):
         script = [answer] * len(claims)
@@ -198,6 +198,8 @@ def _finalize_runs(base: Path, claims: list[dict]) -> None:
                 }
             )
             script = [runner.EXAMPLE_ANALYSIS, answer, assessment, comparison] * len(claims)
+            if agent_failure:
+                script[3] = "invalid JSON"
         paths = runner.RunPaths(
             inputs,
             base / f"{method}-predictions.jsonl",
@@ -218,12 +220,12 @@ def _finalize_runs(base: Path, claims: list[dict]) -> None:
                 paths,
                 client=FakeClient(script),
             )
-        assert code == 0, method
+        assert code == int(method == "agent" and agent_failure), method
         raw_name = "llm_raw.jsonl" if method == "baseline" else "agent_raw.jsonl"
         shutil.copyfile(base / f"{method}-predictions.jsonl", base / "data" / "submission" / raw_name)
 
 
-def _build_bundle(base: Path) -> Path:
+def _build_bundle(base: Path, *, agent_failure: bool = False) -> Path:
     data = base / "data" / "submission"
     data.mkdir(parents=True)
     (base / "reports").mkdir()
@@ -249,14 +251,15 @@ def _build_bundle(base: Path) -> Path:
     )
     _write_jsonl(
         data / "agent_corrected.jsonl",
-        [_annotation(i, "agent_corrected", reviewer="student_01", status="draft") for i in range(1, N_CLAIMS + 1)],
+        [_annotation(i, "agent_corrected", reviewer="student_01", status="draft")
+         for i in range(2 if agent_failure else 1, N_CLAIMS + 1)],
     )
     _write_jsonl(
         data / "final_annotations.jsonl",
         [_annotation(i, "final", reviewer="student_02", status="agreed") for i in range(1, N_CLAIMS + 1)],
     )
     _write_robustness(base, claims)
-    _finalize_runs(base, claims)
+    _finalize_runs(base, claims, agent_failure=agent_failure)
     return base
 
 
@@ -478,6 +481,115 @@ def test_robustness_technical_outcomes(
     output = result.stdout + result.stderr
     if message is None:
         assert result.returncode == 0, output
+    else:
+        assert result.returncode != 0, output
+        assert message in output
+
+
+def _make_public_runs(base: Path) -> Path:
+    data = base / "data" / "submission"
+    public = base / "logs" / "submission"
+    for method, raw_name in (("baseline", "llm_raw"), ("agent", "agent_raw")):
+        source = next((base / "runs").glob(f"{method}-*"))
+        target = public / source.name
+        target.mkdir(parents=True)
+        manifest = json.loads((source / "run.json").read_bytes())
+        for field in ("input", "output", "failures", "sanitized_export"):
+            del manifest[field]
+        shutil.copyfile(base / f"{method}-failures.jsonl", data / f"{raw_name}.failures.jsonl")
+        shutil.copyfile(base / f"{method}-sanitized.jsonl", target / "trace.jsonl")
+        config = {**manifest["config"], "workers": manifest["workers"]}
+        del config["context_counter_method"]
+        config_bytes = json_lines((config,))
+        (target / "config.json").write_bytes(config_bytes)
+        export = {"version": 1, "config_sha256": sha256(config_bytes).hexdigest()}
+        if method == "agent":
+            decisions = []
+            for row in _read_jsonl(source / "trace.jsonl"):
+                predictions = {}
+                summary = {"instance_id": row["instance_id"], "predictions": predictions}
+                for stage in row["stages"][2:]:
+                    if "record" in stage:
+                        trace = stage["trace"]
+                        name = trace["stage"]
+                        result = stage["record"]["data"]
+                        if name == "self_check_comparison":
+                            result = trace["final"]
+                            summary["comparison_decision"] = trace["decision"]
+                        predictions[name] = {key: result[key] for key in ("verdict", "predicted_eids")}
+                decisions.append(summary)
+            encoded = json_lines(decisions)
+            (target / "decisions.jsonl").write_bytes(encoded)
+            export["decisions_sha256"] = sha256(encoded).hexdigest()
+        manifest["submission_export"] = export
+        (target / "run.json").write_bytes(json_lines((manifest,)))
+    return public
+
+
+@pytest.fixture(scope="module")
+def portable_bundle(tmp_path_factory) -> Path:
+    root = _build_bundle(tmp_path_factory.mktemp("portable-submission"), agent_failure=True)
+    _make_public_runs(root)
+    return root
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("valid", None),
+        ("missing_failures", "missing failures artifact"),
+        ("changed_failure_reason", "failures bytes do not match"),
+        ("corrected_failed_claim", "records overlap technical failures"),
+        ("missing_successful_correction", "missing instance_id(s): sub_02"),
+        ("wrong_decision", "invalid_submission_decisions"),
+        ("extra_trace_text", "invalid_submission_trace"),
+        ("changed_config", "submission_export_config_mismatch"),
+    ],
+)
+def test_portable_submission(portable_bundle: Path, tmp_path: Path, case: str, message: str | None) -> None:
+    base = _copied(tmp_path, portable_bundle)
+    data = base / "data" / "submission"
+    directory = next((base / "logs" / "submission").glob("agent-*"))
+    manifest_path = directory / "run.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    failures = data / "agent_raw.failures.jsonl"
+    corrected = data / "agent_corrected.jsonl"
+    if case == "missing_failures":
+        failures.unlink()
+    elif case == "changed_failure_reason":
+        failures.write_bytes(json_lines(({"instance_id": "sub_01", "reason": "timeout"},)))
+    elif case == "corrected_failed_claim":
+        row = _annotation(1, "agent_corrected", reviewer="student_01", status="draft")
+        _write_jsonl(corrected, [row, *_read_jsonl(corrected)])
+    elif case == "missing_successful_correction":
+        _write_jsonl(corrected, _read_jsonl(corrected)[1:])
+    elif case == "wrong_decision":
+        path = directory / "decisions.jsonl"
+        rows = _read_jsonl(path)
+        rows[1]["predictions"]["self_check_comparison"]["verdict"] = "contradicted"
+        path.write_bytes(json_lines(rows))
+        manifest["submission_export"]["decisions_sha256"] = sha256(path.read_bytes()).hexdigest()
+    elif case == "extra_trace_text":
+        path = directory / "trace.jsonl"
+        rows = _read_jsonl(path)
+        rows[1]["stages"][0]["prompt"] = "unexpected free text"
+        path.write_bytes(json_lines(rows))
+        manifest["publication"]["sha256"]["sanitized_export"] = sha256(path.read_bytes()).hexdigest()
+        manifest["final_fingerprint"] = final_fingerprint(manifest, manifest["publication"])
+    elif case == "changed_config":
+        path = directory / "config.json"
+        config = json.loads(path.read_bytes())
+        config["temperature"] = 1
+        path.write_bytes(json_lines((config,)))
+        manifest["submission_export"]["config_sha256"] = sha256(path.read_bytes()).hexdigest()
+    manifest_path.write_bytes(json_lines((manifest,)))
+
+    result = run_checker("--data-dir", data)
+    output = result.stdout + result.stderr
+    if message is None:
+        assert result.returncode == 0, output
+        assert "agent_raw.failures.jsonl: 1 verified technical failure(s)" in output
+        assert "agent_corrected.jsonl: 7/7 expected record(s)" in output
     else:
         assert result.returncode != 0, output
         assert message in output
