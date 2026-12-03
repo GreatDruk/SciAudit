@@ -16,25 +16,25 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 
+from jsonschema import Draft202012Validator
+
 ROOT = Path(__file__).resolve().parents[1]
 if __package__ in {None, ""}:
     sys.path.insert(0, str(ROOT))
 
-from jsonschema import Draft202012Validator
-
-from src import routing, run_files
-from src.approval import (
+from src import routing, run_files  # noqa: E402
+from src.approval import (  # noqa: E402
     ApprovalError,
     original_identities,
     read_approvals,
     verify_input,
 )
-from src.approval import (
+from src.approval import (  # noqa: E402
     read_manifest as read_variant_manifest,
 )
-from src.evaluation import validate_final_gold
-from src.paper_loader import PaperLoader, bids_by_instance
-from src.validation import (
+from src.evaluation import validate_final_gold  # noqa: E402
+from src.paper_loader import PaperLoader, bids_by_instance  # noqa: E402
+from src.validation import (  # noqa: E402
     DataValidationError,
     Record,
     Schemas,
@@ -354,6 +354,7 @@ def check_robustness(data_dir: Path, root: Path, schemas: Schemas, loader: Paper
     manifest_path = directory / "manifest.jsonl"
     approvals_path = directory / "approvals.jsonl"
     predictions_path = directory / "predictions.jsonl"
+    failures_path = directory / "predictions.failures.jsonl"
     manifest_rows = read_unique(manifest_path, Draft202012Validator(MANIFEST_SCHEMA), "variant_instance_id", report)
     try:
         manifest_index = read_variant_manifest(manifest_path)
@@ -370,7 +371,7 @@ def check_robustness(data_dir: Path, root: Path, schemas: Schemas, loader: Paper
         if inputs_path.is_file()
         else None
     )
-    _read_variant_predictions(schemas, predictions_path, variant_bids, report)
+    _check_variant_outcomes(schemas, predictions_path, failures_path, variant_bids, report)
     by_source: dict[str, set[str]] = {}
     for variant_id, row in manifest_rows.items():
         source = row["source_instance_id"]
@@ -417,31 +418,36 @@ def _load_variants(loader, root, inputs_path, data_dir, manifest_index, approval
     return bids_by_instance(examples)
 
 
-def _read_variant_predictions(schemas, predictions_path, variant_bids, report) -> None:
-    if not predictions_path.is_file():
+def _check_variant_outcomes(
+    schemas: Schemas,
+    predictions_path: Path,
+    failures_path: Path,
+    variant_bids: dict | None,
+    report: Report,
+) -> None:
+    if not predictions_path.is_file() and not failures_path.is_file():
         return
     try:
-        records = schemas.read("prediction", predictions_path)
+        predictions = (
+            schemas.read("prediction", predictions_path) if predictions_path.is_file() else ()
+        )
+        failures = read_records(failures_path, jsonl=True) if failures_path.is_file() else ()
     except DataValidationError as exc:
         report.invalid.append(str(exc))
         return
-    try:
-        validate_instance_ids(records)
-    except DataValidationError as exc:
-        report.invalid.append(str(exc))
+    outcomes = _check_outcome_streams({"predictions": predictions, "failures": failures}, report)
     if variant_bids is None:
         return
-    observed = {record.data["instance_id"] for record in records}
     try:
-        validate_references("prediction", records, variant_bids)
+        validate_references("prediction", predictions, variant_bids)
     except DataValidationError as exc:
         report.invalid.append(str(exc))
-    orphans = sorted(observed - set(variant_bids))
+    orphans = sorted(outcomes.keys() - variant_bids.keys())
     if orphans:
         report.invalid.append(
             f"{predictions_path}: orphaned outcome(s) for unknown variant(s): {', '.join(orphans)}"
         )
-    missing = sorted(set(variant_bids) - observed)
+    missing = sorted(variant_bids.keys() - outcomes.keys())
     if missing:
         report.incomplete.append(f"{predictions_path}: missing variant outcome(s): {', '.join(missing)}")
 

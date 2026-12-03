@@ -445,6 +445,44 @@ def test_robustness_gaps(complete: Path, tmp_path: Path, case: str, message: str
     assert message in output
 
 
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("valid", None),
+        ("conflict", "duplicate outcome for 'sub_01_paraphrase'"),
+        ("duplicate", "duplicate outcome for 'sub_01_paraphrase'"),
+        ("unexpected_id", "orphaned outcome(s) for unknown variant(s)"),
+        ("unknown_reason", "unknown failure reason"),
+        ("extra_field", "expected non-empty instance_id and reason strings"),
+    ],
+)
+def test_robustness_technical_outcomes(
+    complete: Path, tmp_path: Path, case: str, message: str | None,
+) -> None:
+    base = _copied(tmp_path, complete)
+    directory = base / "data" / "robustness"
+    predictions_path = directory / "predictions.jsonl"
+    predictions = _read_jsonl(predictions_path)
+    instance = "sub_01_paraphrase"
+    if case != "conflict":
+        _write_jsonl(predictions_path, [p for p in predictions if p["instance_id"] != instance])
+    invalid_id = "sub_01_ghost" if case == "unexpected_id" else instance
+    reason = "invalid_reason" if case == "unknown_reason" else "schema_error"
+    failure = {"instance_id": invalid_id, "reason": reason}
+    if case == "extra_field":
+        failure["detail"] = "unexpected"
+    failures = [failure, failure] if case == "duplicate" else [failure]
+    _write_jsonl(directory / "predictions.failures.jsonl", failures)
+
+    result = run_checker("--data-dir", base / "data" / "submission", "--runs-dir", base / "runs")
+    output = result.stdout + result.stderr
+    if message is None:
+        assert result.returncode == 0, output
+    else:
+        assert result.returncode != 0, output
+        assert message in output
+
+
 def test_wrong_annotation_method_is_rejected(complete: Path, tmp_path: Path) -> None:
     data = _copied(tmp_path, complete) / "data" / "submission"
     manual = _read_jsonl(data / "manual.jsonl")
