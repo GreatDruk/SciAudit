@@ -35,7 +35,7 @@
 
 Формат `.jsonl`: один JSON-объект в одной строке, UTF-8. Все строки, относящиеся к одному утверждению, имеют один `instance_id`. `article_path` указывает на путь от корня проекта. Для реальных статей заполните `data/papers/`, а материалы для сдачи — `data/submission/`. Не копируйте синтетические примеры как реальные результаты.
 
-В `data/examples/` находятся синтетическая статья, пример входа, ручная разметка, ответы моделей, исправления, финальная разметка и иллюстрация проверки устойчивости. В `data/submission/` подготовлены метаданные источников и 24 claims. Файлы разметки и robustness заполняются на следующих этапах.
+В `data/examples/` находятся синтетическая статья, пример входа, ручная разметка, ответы моделей, исправления, финальная разметка и иллюстрация проверки устойчивости. В `data/submission/` подготовлены метаданные источников и 24 claims. Там же находятся ручная и согласованная разметка, независимые проверки, сырые и исправленные ответы обоих методов. Материалы проверки устойчивости находятся в `data/robustness/`.
 
 ## Подготовка данных
 
@@ -221,37 +221,35 @@ python scripts/check_submission.py --data-dir "$work/checker" --runs-dir "$work/
 
 ## Проверка устойчивости
 
-Подготовьте перефразировки как минимум для восьми исходных claims в JSONL с полями `source_instance_id` и `paraphrase`. Для каждого claim нужны перефразировка и нейтральное изменение формата статьи. Следующие команды показывают создание одного файла статьи и сборку вариантов. Укажите путь к файлу перефразировок в `paraphrases` и добавьте в `--format-map` соответствие для каждой выбранной статьи.
+Готовый эксперимент и разбор ошибок описаны в [отчёте](reports/report.md#устойчивость-агента). Исходные восемь claims находятся в `data/robustness/originals.jsonl`, шестнадцать вариантов - в `inputs.jsonl` той же директории. `manifest.jsonl` задаёт пары, а `approvals.jsonl` фиксирует проверенные версии входов и статей.
+
+В `data/robustness/` сохранены ответы обоих прогонов. Файлы `*.failures.jsonl` хранят технические исходы отдельно, по одному объекту с полями `instance_id` и `reason` на отказ. В `logs/robustness-*.jsonl` доступны этапы и ID кандидатов. Полные трассы прогонов хранятся локально.
+
+После клонирования восстановите оригинал D-GARA и его локальную форматированную копию. `download` можно пропустить при наличии корректного кэша. Команда форматирования записывает новую копию и отказывается перезаписывать существующую. Для эксперимента использован seed форматирования 0. Копии двух других статей уже включены в репозиторий.
 
 ```bash
-mkdir -p data/robustness/papers
-python scripts/make_format_variant.py --paper data/papers/particle_transformer.json \
-  --out data/robustness/papers/particle_transformer.json
-python scripts/build_robustness_inputs.py --inputs data/submission/inputs.jsonl \
-  --paraphrases "$paraphrases" \
-  --format-map particle_transformer=data/robustness/papers/particle_transformer.json \
-  --out-dir data/robustness
+python scripts/prepare_papers.py download --paper d_gara
+python scripts/prepare_papers.py build --paper d_gara
+python scripts/make_format_variant.py --paper data/papers/d_gara.json --out data/robustness/papers/d_gara.json --seed 0
 ```
 
-Независимый проверяющий подтверждает эквивалентность в `manifest.jsonl` и оформляет `approvals.jsonl` для проверенных версий. Для прогона на development укажите путь к зафиксированному конфигу в `agent_config`. При каждом повторе используйте новые пути вывода.
+[Конфигурация эксперимента](data/robustness/agent_config.json) сохраняет параметры обоих прогонов. Если доступ к данным и провайдеру разрешён, эксперимент можно повторить двумя командами.
 
 ```bash
-python run.py --method agent --split development --config "$agent_config" \
-  --input data/submission/inputs.jsonl --output outputs/robustness-original.jsonl
-python run.py --method agent --split development --config "$agent_config" \
-  --input data/robustness/inputs.jsonl --output outputs/robustness-variant.jsonl
+python run.py --config data/robustness/agent_config.json --input data/robustness/originals.jsonl --output outputs/robustness-original.jsonl
+python run.py --config data/robustness/agent_config.json --input data/robustness/inputs.jsonl --output outputs/robustness-variant.jsonl
 ```
 
-Для отчёта подставьте в `original_run` и `variant_run` директории из `Logs:`. При нескольких повторах передайте по одному флагу каждого вида на повтор в одинаковом порядке.
+Для пересчёта по полным локальным прогонам подставьте в `original_run` и `variant_run` директории с их `run.json`. Скрипт выбирает нужные записи из общего эталона по manifest. При нескольких повторах передайте по одному флагу каждого вида на повтор в одинаковом порядке, с новыми путями вывода для каждого запуска.
 
 ```bash
 python scripts/robustness_report.py --original-run "$original_run" --variant-run "$variant_run" \
-  --manifest data/robustness/manifest.jsonl --approvals data/robustness/approvals.jsonl \
-  --gold data/submission/final_annotations.jsonl --out outputs/robustness.json
+  --gold data/submission/final_annotations.jsonl --submission-repeat 1 --out outputs/robustness.json
 ```
+
 
 ## Не проверено
 
-Остаются непроверенными запуск через реального провайдера, полный корпус и прогон на зафиксированной контрольной выборке, E5, Windows и отображение предложений для final в браузере. Разрешение на передачу текста D-GARA провайдеру ещё не подтверждено.
+Итоговую комплектность проверяет `scripts/check_submission.py`. Разрешение на передачу текста D-GARA провайдеру ещё не подтверждено.
 
 Не коммитьте API-ключи, секреты и полные тексты статей без права на распространение.
