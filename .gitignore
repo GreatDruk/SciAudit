@@ -14,8 +14,11 @@ __pycache__/
 /logs/**
 /outputs/**
 !/logs/.gitkeep
+!/logs/robustness-original.jsonl
+!/logs/robustness-variants.jsonl
 !/outputs/.gitkeep
 /data/.annotation/
 # Paper preparation inputs and local diagnostics
 /data/raw/
 /data/papers/d_gara.json
+/data/robustness/papers/d_gara.json

@@ -2,3 +2,8 @@
 /data/papers/papers.lock text eol=lf
 /data/submission/inputs.jsonl text eol=lf
 /data/submission/paper_sources.jsonl text eol=lf
+/data/robustness/*.jsonl text eol=lf
+/data/robustness/papers/*.json text eol=lf
+/logs/robustness-*.jsonl text eol=lf
+/data/examples/inputs.jsonl text eol=lf
+/data/examples/paper_sources.jsonl text eol=lf
