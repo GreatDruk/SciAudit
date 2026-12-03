@@ -16,6 +16,12 @@ __pycache__/
 !/logs/.gitkeep
 !/logs/robustness-original.jsonl
 !/logs/robustness-variants.jsonl
+!/logs/submission/
+!/logs/submission/*/
+!/logs/submission/*/run.json
+!/logs/submission/*/config.json
+!/logs/submission/*/trace.jsonl
+!/logs/submission/*/decisions.jsonl
 !/outputs/.gitkeep
 /data/.annotation/
 # Paper preparation inputs and local diagnostics
