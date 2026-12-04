@@ -600,9 +600,16 @@ def test_provenance_records_every_trust_path(tmp_path):
         str(path.relative_to(runner.ROOT)): sha256(path.read_bytes()).hexdigest()
         for path in runner.ORIGINAL_INPUTS
     }
-    assert set(roots["paper_sources"]) == {
+    expected_sources = (
         "data/submission/paper_sources.jsonl",
         "data/examples/paper_sources.jsonl",
+    )
+    actual_sources = {
+        Path(name).as_posix(): digest for name, digest in roots["paper_sources"].items()
+    }
+    assert actual_sources == {
+        name: sha256((runner.ROOT / name).read_bytes()).hexdigest()
+        for name in expected_sources
     }
 
 
