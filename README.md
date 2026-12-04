@@ -30,6 +30,8 @@ python scripts/make_format_variant.py --paper data/papers/d_gara.json --out data
 
 Для агента подготовьте [локальный кэш E5](docs/retrieval.md#запуск-и-кэш). Конфигурации используют переменную окружения `MISTRAL_API_KEY`. Команды PowerShell берут настройки из сохранённых прогонов и запускают оба метода на общем наборе.
 
+Для точного повторения с `--frozen-identity` запускайте `run.py` из версии кода, указанной в поле `code_revision` сохранённого `run.json`. Для обоих основных прогонов это коммит `01cb5c74b8bbdb00a1916680589d7af6322e44b7`. Первые две строки блока ниже выполните в текущей копии репозитория, где хранятся манифесты и конфигурации. Затем перейдите в отдельный Git worktree на указанном коммите, подготовьте в нём локальный корпус и выполните команды Python с полученными абсолютными путями. Проверка fingerprint сверяет хеши исходников и отклоняет запуск при их несовпадении.
+
 ```powershell
 $baselineRun = (Get-ChildItem logs/submission -Directory -Filter 'baseline-*').FullName
 $agentRun = (Get-ChildItem logs/submission -Directory -Filter 'agent-*').FullName
