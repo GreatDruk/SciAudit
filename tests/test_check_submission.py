@@ -281,11 +281,15 @@ def test_complete_bundle_exits_zero(complete: Path) -> None:
     assert "Submission check passed." in result.stdout
 
 
-def test_real_submission_reports_gaps() -> None:
+@pytest.mark.integration
+def test_real_submission_passes_after_local_papers_are_restored() -> None:
     result = run_checker("--data-dir", ROOT / "data" / "submission")
     output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    assert "Missing:" in output or "Incomplete:" in output
+    assert result.returncode == 0, (
+        "Prepare the local D-GARA paper and its robustness variant using the README.\n"
+        + output
+    )
+    assert "Submission check passed." in result.stdout
 
 
 def test_swapped_raw_files_are_rejected(complete: Path, tmp_path: Path) -> None:
