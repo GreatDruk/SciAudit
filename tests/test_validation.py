@@ -225,7 +225,7 @@ def test_text_and_jsonl_reject_the_same_invalid_records(
     tmp_path: Path, text: str, diagnostic: str, column: int | None
 ) -> None:
     path = tmp_path / "records.jsonl"
-    path.write_text(f"{{}}\n{text}\n", encoding="utf-8")
+    path.write_bytes(f"{{}}\n{text}\n".encode("utf-8"))
     with pytest.raises(DataValidationError) as text_error:
         parse_json_object(text, location="model response")
     with pytest.raises(DataValidationError) as file_error:
