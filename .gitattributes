@@ -9,5 +9,6 @@
 /data/examples/paper_sources.jsonl text eol=lf
 /data/submission/*_raw.jsonl text eol=lf
 /data/submission/*_raw.failures.jsonl text eol=lf
+/data/submission/final_annotations.jsonl text eol=lf
 /logs/submission/*/*.json text eol=lf
 /logs/submission/*/*.jsonl text eol=lf
