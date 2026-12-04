@@ -58,6 +58,17 @@ python scripts/score.py --gold data/submission/final_annotations.jsonl --pred da
 python scripts/score.py --gold data/submission/final_annotations.jsonl --pred data/submission/agent_raw.jsonl --inputs data/submission/inputs.jsonl --failures data/submission/agent_raw.failures.jsonl
 ```
 
+Полный `pytest` включает проверку реального комплекта. Перед запуском подготовьте локальные D-GARA и её форматированную копию по [инструкции выше](#подготовка-статей).
+
+## Абляции retrieval
+
+Полные отчёты сохранены для [development](outputs/retrieval-development.json) и [MELON](outputs/retrieval-control.json). Для локального повторения используйте [кэш E5](docs/retrieval.md#запуск-и-кэш) и новые имена файлов.
+
+```bash
+python scripts/evaluate_retrieval.py --inputs data/submission/inputs.jsonl --gold data/submission/final_annotations.jsonl --cache-dir data/raw/hf/hub --split development --output outputs/retrieval-dev-repeat.json
+python scripts/evaluate_retrieval.py --inputs data/submission/inputs.jsonl --gold data/submission/final_annotations.jsonl --cache-dir data/raw/hf/hub --split control --development-report outputs/retrieval-dev-repeat.json --output outputs/retrieval-control-repeat.json
+```
+
 ## Проверка устойчивости
 
 В [отчёте](reports/report.md#устойчивость-агента) приведены результаты перефразирования claims и нейтрального форматирования статей. Оба прогона используют одну [конфигурацию агента](data/robustness/agent_config.json).
@@ -67,10 +78,10 @@ python run.py --method agent --config data/robustness/agent_config.json --input 
 python run.py --method agent --config data/robustness/agent_config.json --input data/robustness/inputs.jsonl --output outputs/robustness-variant.jsonl
 ```
 
-Для пересчёта укажите в `original_run` и `variant_run` локальные каталоги с `run.json`, напечатанные после `Logs:`.
+Метрики можно пересчитать из сохранённых манифестов и результатов без повторного вызова модели.
 
 ```bash
-python scripts/robustness_report.py --original-run "$original_run" --variant-run "$variant_run" --gold data/submission/final_annotations.jsonl --submission-repeat 1 --out outputs/robustness.json
+python scripts/robustness_report.py --original-run logs/robustness-original --variant-run logs/robustness-variants --gold data/submission/final_annotations.jsonl --submission-repeat 1 --out outputs/robustness.json
 ```
 
 ## Структура проекта
