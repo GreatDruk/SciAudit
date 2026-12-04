@@ -217,7 +217,7 @@ def select_development_cohort(
             continue
         try:
             validate_schema(validator, record.data, record.location)
-        except DataValidationError as exc:
+        except DataValidationError:
             raise DataValidationError(f"{record.location}: invalid_gold_schema") from None
         selected.append(record)
     records = tuple(selected)

@@ -23,11 +23,12 @@ from src.agent import ANALYSIS_PROMPT, VERIFICATION_PROMPT, run_agent
 from src.baseline import BASELINE_PROMPT, run_baseline
 from src.iterative import FINAL_VERIFICATION_PROMPT
 from src.llm import Completion, FailureOutcome, FakeClient, LLMClient, OpenAIClient
-from src.paper_loader import PaperInput, PaperLoader, bids_by_instance
+from src.paper_loader import PaperLoader, bids_by_instance
 from src.retrieval import RetrievalConfig, Retriever
 from src.routing import (RoutingError, detect_synthetic, load_paper_roles,
     synthetic_roles)
-from src.run_config import Config, Method, build_identity, build_provenance
+from src.run_config import Config, Method, build_provenance
+from src.run_config import build_identity as build_identity
 from src.run_files import ROOT, RunError, check_run_path
 from src.run_store import check_run_paths, open_run
 from src.self_check import ASSESSMENT_PROMPT, SELF_CHECK_PROMPT

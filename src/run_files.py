@@ -532,7 +532,10 @@ def _validate_iterative(stages, bids, error):
     if "reason" in iterative:
         return
     candidates = iterative["trace"].get("candidates")
-    candidate_row = lambda row: isinstance(row, dict) and _member(row.get("bid"), bids)
+
+    def candidate_row(row: object) -> bool:
+        return isinstance(row, dict) and _member(row.get("bid"), bids)
+
     if len(searches) != len(queries) or not _sequence(candidates, candidate_row):
         raise error
     merged = {row["bid"] for row in candidates}
